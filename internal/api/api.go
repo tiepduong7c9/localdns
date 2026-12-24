@@ -19,7 +19,7 @@ type Error struct {
 // Error codes.
 const (
 	CodeBadRequest   = "bad_request"
-	CodeInvalidName  = "invalid_name"
+	CodeInvalid      = "invalid"
 	CodeNameConflict = "name_conflict"
 	CodeNotFound     = "not_found"
 	CodeUnauthorized = "unauthorized"
