@@ -297,7 +297,7 @@ func TestBroadcastTargets(t *testing.T) {
 		{Name: "docker0", Flags: up, Addrs: []netip.Prefix{pfx("172.17.0.1/16")}},
 		{Name: "veth12ab", Flags: up, Addrs: []netip.Prefix{pfx("172.18.0.1/16")}},
 		{Name: "awdl0", Flags: up, Addrs: []netip.Prefix{pfx("fe80::2/64")}},
-		{Name: "eth9", Flags: up, Addrs: []netip.Prefix{pfx("10.0.0.1/31"), pfx("10.0.0.9/32")}}, // no broadcast in /31, /32
+		{Name: "eth9", Flags: up, Addrs: []netip.Prefix{pfx("10.0.0.1/31"), pfx("10.0.0.9/32")}},         // no broadcast in /31, /32
 		{Name: "gif0", Flags: net.FlagUp | net.FlagMulticast, Addrs: []netip.Prefix{pfx("10.7.7.7/24")}}, // no broadcast flag
 		{Name: "bridge100", Flags: up, Addrs: []netip.Prefix{pfx("192.168.64.1/24")}},
 	}
