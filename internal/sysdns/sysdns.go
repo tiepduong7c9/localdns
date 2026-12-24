@@ -170,7 +170,18 @@ type Settings struct {
 	Listen          netip.AddrPort // the agent's DNS responder
 	KeepHostsOnStop bool           // leave the hosts block on a clean stop
 	StateDir        string         // where applied.json lives
+	// SearchFirst (macOS) gives the dynamic-store entry a low SearchOrder so
+	// the suffix comes first in the search list, before e.g. a VPN's domain.
+	SearchFirst bool
 }
+
+// SearchFirstOrder is the SearchOrder used with SearchFirst. configd puts a
+// supplemental resolver's search domain in front of the default resolver's
+// domains when its SearchOrder is lower than the default resolver's order
+// (200000 for normal services), and sorts supplemental resolvers by
+// SearchOrder. VPN resolvers (e.g. Tailscale's) use orders around 100000;
+// 1000 stays below those.
+const SearchFirstOrder = 1000
 
 // Desired is what the system should point at: the suffix (the server's) and,
 // for hosts mode, every name.
@@ -202,19 +213,31 @@ func ResolvedDropInFile(listen netip.AddrPort, suffix string) string {
 
 // ScutilScript is the scutil stdin that creates the dynamic-store DNS
 // service: supplemental resolver for the suffix plus the suffix as a search
-// domain. It lives in memory only (gone on reboot).
-func ScutilScript(listen netip.AddrPort, suffix string) string {
-	return fmt.Sprintf("d.init\nd.add ServerAddresses * %s\nd.add ServerPort # %d\nd.add SupplementalMatchDomains * %s\nd.add SearchDomains * %s\nset %s\nquit\n",
-		listen.Addr(), listen.Port(), suffix, suffix, ScutilKey)
+// domain, with SearchOrder if order > 0. It lives in memory only (gone on
+// reboot).
+func ScutilScript(listen netip.AddrPort, suffix string, order int) string {
+	so := ""
+	if order > 0 {
+		so = fmt.Sprintf("d.add SearchOrder # %d\n", order)
+	}
+	return fmt.Sprintf("d.init\nd.add ServerAddresses * %s\nd.add ServerPort # %d\nd.add SupplementalMatchDomains * %s\nd.add SearchDomains * %s\n%sset %s\nquit\n",
+		listen.Addr(), listen.Port(), suffix, suffix, so, ScutilKey)
 }
 
-func scutilWant(listen netip.AddrPort, suffix string) map[string][]string {
-	return map[string][]string{
+// scutilWant is the dictionary ScutilScript creates; a nil value means the
+// key must be absent.
+func scutilWant(listen netip.AddrPort, suffix string, order int) map[string][]string {
+	w := map[string][]string{
 		"ServerAddresses":          {listen.Addr().String()},
 		"ServerPort":               {fmt.Sprint(listen.Port())},
 		"SupplementalMatchDomains": {suffix},
 		"SearchDomains":            {suffix},
+		"SearchOrder":              nil,
 	}
+	if order > 0 {
+		w["SearchOrder"] = []string{fmt.Sprint(order)}
+	}
+	return w
 }
 
 // parseScutilDict parses `scutil` "show <key>" output (a dictionary of
@@ -254,6 +277,12 @@ func parseScutilDict(out string) (map[string][]string, bool) {
 func dictHas(got, want map[string][]string) bool {
 	for k, w := range want {
 		g, ok := got[k]
+		if w == nil {
+			if ok {
+				return false
+			}
+			continue
+		}
 		if !ok || strings.Join(g, "\x00") != strings.Join(w, "\x00") {
 			return false
 		}

@@ -116,11 +116,18 @@ func TestSelectBackend(t *testing.T) {
 func TestParseScutilDict(t *testing.T) {
 	out := "<dictionary> {\n  SearchDomains : <array> {\n    0 : lan\n  }\n  ServerAddresses : <array> {\n    0 : 127.0.0.1\n  }\n  ServerPort : 5335\n  SupplementalMatchDomains : <array> {\n    0 : lan\n  }\n}\n"
 	got, ok := parseScutilDict(out)
-	if !ok || !dictHas(got, scutilWant(macListen, "lan")) {
+	if !ok || !dictHas(got, scutilWant(macListen, "lan", 0)) {
 		t.Errorf("got %v %v", got, ok)
 	}
-	if dictHas(got, scutilWant(macListen, "home")) {
+	if dictHas(got, scutilWant(macListen, "home", 0)) {
 		t.Error("matched another suffix")
+	}
+	if dictHas(got, scutilWant(macListen, "lan", SearchFirstOrder)) {
+		t.Error("matched without SearchOrder")
+	}
+	got["SearchOrder"] = []string{"1000"}
+	if dictHas(got, scutilWant(macListen, "lan", 0)) || !dictHas(got, scutilWant(macListen, "lan", 1000)) {
+		t.Error("SearchOrder not compared")
 	}
 	if _, ok := parseScutilDict("  No such key\n"); ok {
 		t.Error("missing key parsed")
@@ -483,5 +490,108 @@ func TestBadAppliedFile(t *testing.T) {
 	}
 	if _, err := Cleanup(ctx, r.env, r.state); err == nil {
 		t.Error("cleanup with corrupt applied.json")
+	}
+}
+
+func (r *rig) managerWith(t *testing.T, set Settings) *Manager {
+	t.Helper()
+	set.StateDir = r.state
+	m, err := NewManager(r.env, set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func check(st Status, name string) (Check, bool) {
+	for _, c := range st.Checks {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return Check{}, false
+}
+
+// Finding from the real macOS test: with Tailscale (supplemental resolver,
+// order ~101400) its search domain came before ours. A low SearchOrder puts
+// the suffix first.
+func TestMacOSSearchFirstBeatsVPN(t *testing.T) {
+	r := newRig(t, "darwin")
+	r.run.vpnDomain, r.run.vpnOrder = "tailad2226.ts.net", 101400
+
+	m := r.managerWith(t, Settings{Mode: ModeAuto, Listen: macListen, SearchFirst: true})
+	if err := m.Apply(ctx, lan()); err != nil {
+		t.Fatal(err)
+	}
+	if !hasCall(r.run.take(), "scutil <<< d.init; d.add ServerAddresses * 127.0.0.1; d.add ServerPort # 5335; d.add SupplementalMatchDomains * lan; d.add SearchDomains * lan; d.add SearchOrder # 1000; set "+ScutilKey) {
+		t.Error("SearchOrder not set")
+	}
+	st := m.Status()
+	c, ok := check(st, "search order")
+	if !st.Healthy || !ok || !c.OK {
+		t.Errorf("status %+v", st)
+	}
+	if c, _ := check(st, "search domain"); !strings.Contains(c.Detail, "position 1 of 3: lan, tailad2226.ts.net, home.arpa") {
+		t.Errorf("search domain detail %q", c.Detail)
+	}
+
+	// Turning it off re-sets the key without SearchOrder: lan goes last.
+	m = r.managerWith(t, Settings{Mode: ModeAuto, Listen: macListen})
+	if err := m.Apply(ctx, lan()); err != nil {
+		t.Fatal(err)
+	}
+	if _, has := r.run.store[ScutilKey]["SearchOrder"]; has {
+		t.Error("SearchOrder left after turning search_first off")
+	}
+	st = m.Status()
+	if _, ok := check(st, "search order"); ok || !st.Healthy {
+		t.Errorf("status without search_first %+v", st)
+	}
+	if c, _ := check(st, "search domain"); !strings.Contains(c.Detail, "position 3 of 3: tailad2226.ts.net, home.arpa, lan") {
+		t.Errorf("search domain detail %q", c.Detail)
+	}
+}
+
+// Another tool with an even lower order wins: the check says so (unhealthy)
+// instead of claiming success.
+func TestMacOSSearchOrderCheckFails(t *testing.T) {
+	r := newRig(t, "darwin")
+	r.run.vpnDomain, r.run.vpnOrder = "corp.example", 10
+	m := r.managerWith(t, Settings{Mode: ModeAuto, Listen: macListen, SearchFirst: true})
+	if err := m.Apply(ctx, lan()); err != nil {
+		t.Fatal(err)
+	}
+	st := m.Status()
+	c, _ := check(st, "search order")
+	if st.Healthy || c.OK || !strings.Contains(c.Detail, "corp.example is searched first") {
+		t.Errorf("status %+v", st)
+	}
+}
+
+func TestSearchList(t *testing.T) {
+	out := `DNS configuration
+
+resolver #1
+  search domain[0] : tailad2226.ts.net
+  search domain[1] : lan
+  nameserver[0] : 100.100.100.100
+  flags    : Supplemental, Request A records
+  order    : 101400
+
+resolver #2
+  domain   : lan
+  search domain[0] : other
+  port     : 5335
+
+DNS configuration (for scoped queries)
+
+resolver #1
+  search domain[0] : home.arpa
+`
+	if got := searchList(out); strings.Join(got, ",") != "tailad2226.ts.net,lan" {
+		t.Errorf("got %q", got)
+	}
+	if got := searchList("DNS configuration\n\nresolver #1\n  nameserver[0] : 1.1.1.1\n"); len(got) != 0 {
+		t.Errorf("got %q", got)
 	}
 }

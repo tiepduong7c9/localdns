@@ -194,7 +194,7 @@ func (m *Manager) plan(d Desired) []Change {
 		return []Change{
 			{Kind: KindDir, Path: ResolverDir},
 			{Kind: KindFile, Path: ResolverDir + "/" + d.Suffix, Hook: HookFlushMDNS, content: ResolverFile(l)},
-			{Kind: KindScutil, Key: ScutilKey, Hook: HookFlushMDNS, content: ScutilScript(l, d.Suffix), want: scutilWant(l, d.Suffix)},
+			{Kind: KindScutil, Key: ScutilKey, Hook: HookFlushMDNS, content: ScutilScript(l, d.Suffix, m.order()), want: scutilWant(l, d.Suffix, m.order())},
 		}
 	case BackendResolved:
 		return []Change{
@@ -545,7 +545,7 @@ func (m *Manager) verify(ctx context.Context, d Desired) []Check {
 		fileCheck("resolver file", ResolverDir+"/"+d.Suffix, ResolverFile(l))
 		c := Check{Name: "dynamic store", Detail: ScutilKey + " missing"}
 		if out, err := m.env.Run.Run(ctx, "show "+ScutilKey+"\n", "scutil"); err == nil {
-			if got, ok := parseScutilDict(out); ok && dictHas(got, scutilWant(l, d.Suffix)) {
+			if got, ok := parseScutilDict(out); ok && dictHas(got, scutilWant(l, d.Suffix, m.order())) {
 				c = Check{Name: c.Name, OK: true, Detail: ScutilKey}
 			} else if ok {
 				c.Detail = ScutilKey + " has unexpected values"
@@ -563,11 +563,21 @@ func (m *Manager) verify(ctx context.Context, d Desired) []Check {
 			if reDomain(d.Suffix).MatchString(out) {
 				route = Check{Name: route.Name, OK: true, Detail: fmt.Sprintf("*.%s → %s", d.Suffix, l)}
 			}
-			if reSearch(d.Suffix).MatchString(out) {
+			list := searchList(out)
+			if i := slices.Index(list, d.Suffix); i >= 0 {
+				search = Check{Name: search.Name, OK: true, Detail: fmt.Sprintf("%s (position %d of %d: %s)", d.Suffix, i+1, len(list), strings.Join(list, ", "))}
+			} else if reSearch(d.Suffix).MatchString(out) {
 				search = Check{Name: search.Name, OK: true, Detail: d.Suffix}
 			}
 		}
 		checks = append(checks, route, search)
+		if m.set.SearchFirst && search.OK {
+			c := Check{Name: "search order", OK: true, Detail: d.Suffix + " is tried first, so bare names resolve here before other search domains"}
+			if list := searchList(out); len(list) > 0 && list[0] != d.Suffix {
+				c = Check{Name: c.Name, Detail: fmt.Sprintf("%s is searched first, not %s; bare names that also exist there resolve to it (use name.%s)", list[0], d.Suffix, d.Suffix)}
+			}
+			checks = append(checks, c)
+		}
 	case BackendResolved:
 		fileCheck("drop-in", ResolvedDropIn, ResolvedDropInFile(l, d.Suffix))
 		srv := ResolvedServer(l)
@@ -600,6 +610,40 @@ func (m *Manager) verify(ctx context.Context, d Desired) []Check {
 		checks = append(checks, c)
 	}
 	return checks
+}
+
+// order is the SearchOrder for the dynamic-store entry (0 = none).
+func (m *Manager) order() int {
+	if m.set.SearchFirst {
+		return SearchFirstOrder
+	}
+	return 0
+}
+
+var reSearchLine = regexp.MustCompile(`^\s*search domain\[(\d+)\]\s*:\s*(\S+)\s*$`)
+
+// searchList returns the search domains of the first resolver in `scutil
+// --dns` output (the default resolver: the list used for bare names).
+func searchList(out string) []string {
+	var list []string
+	inFirst := false
+	for l := range strings.SplitSeq(out, "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "resolver #") {
+			if inFirst {
+				break
+			}
+			inFirst = true
+			continue
+		}
+		if t == "" && len(list) > 0 {
+			break
+		}
+		if m := reSearchLine.FindStringSubmatch(l); inFirst && m != nil {
+			list = append(list, m[2])
+		}
+	}
+	return list
 }
 
 // settleDelay is how long Apply waits before re-checking right after a change.

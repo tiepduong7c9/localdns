@@ -39,6 +39,7 @@ type Config struct {
 	Listen          string        // DNS responder address, loopback IP:port; empty = DefaultListen()
 	Heartbeat       time.Duration // 0 = interval told by the server (30s); capped at the server's value
 	KeepHostsOnStop bool          // hosts mode: leave the block in /etc/hosts on a clean stop
+	SearchFirst     bool          // macOS: put the suffix first in the search list (default true)
 	StateDir        string        // agent.json, map.json, status.json
 	IP              string        // fixed LAN IPv4 to register; empty = auto-detect
 }
@@ -57,7 +58,7 @@ func DefaultStateDir() string {
 
 // DefaultConfig returns the built-in defaults.
 func DefaultConfig() Config {
-	return Config{Suffix: "lan", Mode: ModeAuto, StateDir: DefaultStateDir()}
+	return Config{Suffix: "lan", Mode: ModeAuto, StateDir: DefaultStateDir(), SearchFirst: true}
 }
 
 // LoadConfigFile applies an agent.conf file on top of c. Unknown keys are an error.
@@ -75,6 +76,7 @@ func LoadConfigFile(path string, c *Config) error {
 	b.String("listen", &c.Listen)
 	b.Duration("heartbeat", &c.Heartbeat)
 	b.Bool("keep_hosts_on_stop", &c.KeepHostsOnStop)
+	b.Bool("search_first", &c.SearchFirst)
 	b.String("state_dir", &c.StateDir)
 	b.String("ip", &c.IP)
 	if err := b.Err(); err != nil {
@@ -109,6 +111,7 @@ func FormatConfig(c Config) string {
 		kv("state_dir", c.StateDir)
 	}
 	fmt.Fprintf(&b, "%-18s = %t\n", "keep_hosts_on_stop", c.KeepHostsOnStop)
+	fmt.Fprintf(&b, "%-18s = %t\n", "search_first", c.SearchFirst)
 	return b.String()
 }
 

@@ -193,7 +193,7 @@ func TestFormatConfigRoundTrip(t *testing.T) {
 	c := DefaultConfig()
 	c.Server, c.JoinToken, c.Name, c.Mode = "192.168.1.10:7053", joinToken(), "my-mac", ModeHosts
 	c.IP, c.Listen, c.Heartbeat, c.KeepHostsOnStop = "192.168.1.5", "127.0.0.1:5335", 10*time.Second, true
-	c.StateDir = "/tmp/x y"
+	c.StateDir, c.SearchFirst = "/tmp/x y", false
 	p := filepath.Join(t.TempDir(), "agent.conf")
 	os.WriteFile(p, []byte(FormatConfig(c)), 0o600)
 	got := DefaultConfig()

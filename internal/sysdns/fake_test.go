@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -20,7 +21,9 @@ type fakeRunner struct {
 	calls []string
 	store map[string]map[string][]string // scutil dynamic store
 
-	noSearchMerge bool // configd does not merge the supplemental search domain
+	noSearchMerge bool   // configd does not merge the supplemental search domain
+	vpnDomain     string // another supplemental resolver's search domain (e.g. Tailscale)
+	vpnOrder      int
 	resolvedDNS   string
 	resolvedDom   string
 	fail          map[string]error // command line prefix → error
@@ -118,21 +121,49 @@ func renderDict(d map[string][]string) string {
 	return b.String()
 }
 
-// scutilDNS renders a `scutil --dns`-like report from the store plus the
-// /etc/resolver files under root.
+// scutilDNS renders a `scutil --dns`-like report from the store. The
+// default resolver's search list follows configd's update_search_domains:
+// supplemental resolvers sorted by SearchOrder (default 200000); one whose
+// order is below the default resolver's (200000) is inserted before the
+// default domains, others are appended. f.vpn simulates another supplemental
+// resolver with a search domain (Tailscale: ts.net domain, order 101400).
 func (f *fakeRunner) scutilDNS() string {
-	var b strings.Builder
-	b.WriteString("DNS configuration\n\nresolver #1\n  search domain[0] : home.arpa\n")
-	n := 1
+	type sup struct {
+		domain string
+		order  int
+	}
+	var sups []sup
+	if f.vpnDomain != "" {
+		sups = append(sups, sup{f.vpnDomain, f.vpnOrder})
+	}
 	for _, d := range f.store {
-		if !f.noSearchMerge {
-			for _, s := range d["SearchDomains"] {
-				n++
-				fmt.Fprintf(&b, "  search domain[%d] : %s\n", n-1, s)
+		order := 200000
+		if o := d["SearchOrder"]; len(o) == 1 {
+			fmt.Sscan(o[0], &order)
+		}
+		for _, s := range d["SearchDomains"] {
+			sups = append(sups, sup{s, order})
+		}
+	}
+	sort.SliceStable(sups, func(i, j int) bool { return sups[i].order < sups[j].order })
+	list := []string{"home.arpa"}
+	front := 0
+	if !f.noSearchMerge {
+		for _, s := range sups {
+			if s.order < 200000 {
+				list = slices.Insert(list, front, s.domain)
+				front++
+			} else {
+				list = append(list, s.domain)
 			}
 		}
 	}
-	b.WriteString("  nameserver[0] : 192.168.1.1\n\n")
+	var b strings.Builder
+	b.WriteString("DNS configuration\n\nresolver #1\n")
+	for i, s := range list {
+		fmt.Fprintf(&b, "  search domain[%d] : %s\n", i, s)
+	}
+	b.WriteString("  nameserver[0] : 192.168.1.1\n  order    : 200000\n\n")
 	i := 2
 	for _, d := range f.store {
 		for _, m := range d["SupplementalMatchDomains"] {

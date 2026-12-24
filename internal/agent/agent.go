@@ -240,6 +240,7 @@ func New(opts Options) (*Agent, error) {
 		}
 		a.sys, err = sysdns.NewManager(env, sysdns.Settings{
 			Mode: cfg.Mode, Listen: ap, KeepHostsOnStop: cfg.KeepHostsOnStop, StateDir: cfg.StateDir,
+			SearchFirst: cfg.SearchFirst,
 		})
 		if err != nil {
 			a.closeDNS()
