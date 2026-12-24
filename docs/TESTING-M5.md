@@ -1,0 +1,191 @@
+# M5 real-LAN test: discovery (NAS in Docker + this Mac)
+
+**Status:** not run yet. Automated tests pass, including real broadcasts
+between containers on a Docker bridge network (`scripts/e2e-docker-discovery.sh`).
+What still needs your LAN: the Synology container receiving broadcasts with
+host networking, and macOS sending them out of the right interface while
+Tailscale is connected.
+
+About 15 minutes (plus 3 minutes of waiting in step 6). It installs the agent
+on this Mac, which changes system DNS while it runs, like the M4 test;
+`sudo localdns uninstall --purge` (step 7) undoes it.
+
+The code blocks contain only commands (no `# comments`: zsh does not treat
+them as comments when pasted). Replace `<NAS-IP>` and `<nas-user>` with your
+values. Mac commands run from the repo root.
+
+## 1. Update the main node on the NAS
+
+Copy the new code to the NAS folder you used before (e.g.
+`/volume1/docker/localdns`), **without** the `data` folder (it holds the
+certificate and tokens). From the Mac, if SSH is enabled on the NAS:
+
+```sh
+rsync -av --exclude .git --exclude data --exclude dist ./ <nas-user>@<NAS-IP>:/volume1/docker/localdns/
+```
+
+Then rebuild and restart the container. In Container Manager: Project →
+localdns → Action → Build (it restarts the project). Or over SSH on the NAS:
+
+```sh
+cd /volume1/docker/localdns && sudo docker compose up -d --build
+```
+
+Check that the discovery responder started (on the NAS, over SSH):
+
+```sh
+sudo docker logs localdns 2>&1 | grep -i discovery
+sudo docker exec localdns /localdns status
+```
+
+Expected, in the log and at the end of `status`:
+
+```text
+... msg="discovery responder listening" addr=0.0.0.0:7054 advertise="auto (the address facing each agent) :7053"
+discovery:     udp 0.0.0.0:7054 — 0 queries: 0 answered, 0 malformed, 0 ignored, 0 rate-limited
+```
+
+If the DSM firewall is on, allow 7054/udp (and 7053/tcp) from the LAN:
+Control Panel → Security → Firewall → Edit Rules.
+
+Copy the join token for the next steps:
+
+```sh
+sudo docker exec localdns /localdns server token
+```
+
+## 2. One discovery round from the Mac (changes nothing)
+
+Paste the token between the quotes:
+
+```sh
+go build -o localdns ./cmd/localdns
+TOKEN='ldj1-paste-the-token-here'
+./localdns discover --join-token "$TOKEN"
+```
+
+Expected (addresses differ; `utun*` = Tailscale and other tunnels are skipped):
+
+```text
+sent to:   192.168.1.255:7054 (en0), 255.255.255.255:7054
+skipped:   lo0 (loopback), utun0 (point-to-point), awdl0 (VPN/virtual), …
+pinned:    <fingerprint> (from --join-token)
+
+API                FROM               HOST  FINGERPRINT    MATCH  TLS
+<NAS-IP>:7053      <NAS-IP>:7054      …     <fingerprint>  yes    yes  ← chosen
+```
+
+If it says `no answers`: see Troubleshooting at the end. Running it again
+should give the same result; `status` on the NAS now counts the queries.
+
+## 3. Install the agent without --server
+
+If the M4 agent is still installed, remove it first with
+`sudo localdns uninstall --purge`. Then:
+
+```sh
+sudo ./localdns install --join-token "$TOKEN"
+```
+
+Expected among the output:
+
+```text
+note: no --server given: the agent will find the main node by UDP broadcast (port 7054),
+  accept it only if its certificate matches the join token, and remember the address.
+...
+Found the main node at <NAS-IP>:7053 (certificate verified).
+```
+
+## 4. Checks
+
+```sh
+localdns status
+ping -c 1 "$(scutil --get LocalHostName | tr 'A-Z' 'a-z').lan"
+```
+
+Expected in `status`:
+
+```text
+main node:  <NAS-IP>:7053 (discovered) — connected, last contact …
+discovery:  found <NAS-IP>:7053 … ago — udp 7054, 1 round this run
+os:         macos-resolver (mode auto) — applied, healthy …
+```
+
+The ping resolves this Mac's own `.lan` name to its LAN IP. On the NAS,
+`sudo docker exec localdns /localdns nodes ls` lists the Mac.
+
+## 5. Restart: the remembered address is used
+
+```sh
+sudo launchctl kickstart -k system/localdns.agent
+sleep 3
+localdns status
+```
+
+Expected:
+
+```text
+main node:  <NAS-IP>:7053 (remembered) — connected, …
+discovery:  using the remembered address (no search needed) — udp 7054, 0 rounds this run
+```
+
+## 6. Main node away for 3 minutes (rediscovery)
+
+On the NAS:
+
+```sh
+sudo docker stop localdns
+```
+
+Wait 3 minutes, then on the Mac:
+
+```sh
+localdns status
+```
+
+Expected (the agent searches after 2 minutes unreachable; names keep
+resolving from the cache meanwhile):
+
+```text
+main node:  <NAS-IP>:7053 (remembered) — unreachable since …
+discovery:  main node unreachable, searching by broadcast — udp 7054, N rounds this run, next in …
+              last result: main node not found: no answer to the broadcast …
+```
+
+Start the container again on the NAS:
+
+```sh
+sudo docker start localdns
+```
+
+Within about a minute `localdns status` on the Mac shows `connected` again,
+and the log has `rediscovery found the same address`:
+
+```sh
+localdns status
+grep -i discover /var/log/localdns.log | tail -5
+```
+
+## 7. Clean up (optional)
+
+Keep the agent installed if you want to use it. To remove everything:
+
+```sh
+sudo localdns uninstall --purge
+rm -f localdns
+```
+
+## Troubleshooting
+
+- `discover` gets `no answers`, but `curl -k https://<NAS-IP>:7053/v1/health`
+  works: broadcasts do not reach the container. Check `network_mode: host` in
+  `docker-compose.yml` (Container Manager → Project → localdns → YAML) and the
+  DSM firewall (7054/udp). `./localdns discover --join-token "$TOKEN" --target <NAS-IP>`
+  sends a unicast query: if that answers, only broadcast is blocked.
+- `MATCH no`: the token is from another server (or the NAS certificate was
+  regenerated); get the token again with `server token`.
+- `MATCH yes` but `TLS no`: something else answers on that address, or 7053/tcp
+  is blocked.
+- The Mac is on a second network (Ethernet + Wi-Fi): `discover` lists both
+  broadcast addresses; the agent uses whichever answers with the right
+  certificate.

@@ -15,8 +15,12 @@ services:
         VERSION: dev
     image: localdns:latest
     container_name: localdns
-    # Required: UDP broadcast discovery (M5) only reaches the container with
-    # host networking, and the API must see agents' real source addresses.
+    # Required: agents find the main node by UDP broadcast on port 7054,
+    # and broadcasts only reach the container with host networking (on a
+    # bridge network they stop at the Docker host, and the address handed out
+    # would be the container's). The API must also see agents' real source
+    # addresses. The server listens on 7053/tcp (API) and 0.0.0.0:7054/udp
+    # (discovery); if the DSM firewall is on, allow both from the LAN.
     network_mode: host
     # The image runs as uid 65532 (distroless "nonroot"). A folder created in
     # File Station belongs to your DSM user, so either:
@@ -30,5 +34,7 @@ services:
     #   suffix    = "lan"
     #   self_name = "nas"
     #   self_ip   = "192.168.1.10"   # recommended on a NAS (skips auto-detection)
+    #   advertise = "192.168.1.10"   # optional: address handed out by discovery (default: the
+    #                                # NAS address facing each agent); discovery = "" turns it off
     command: ["server"]
     restart: unless-stopped

@@ -30,7 +30,9 @@ COPY --from=build /out/localdns /localdns
 COPY --from=build --chown=65532:65532 /out/data /data
 ENV LOCALDNS_DATA_DIR=/data
 VOLUME ["/data"]
-# Informational only: the container must use host networking (see docker-compose.yml).
+# 7053/tcp: HTTPS API. 7054/udp: discovery responder (bound to 0.0.0.0 so it
+# receives broadcasts). Informational only: the container must use host
+# networking (see docker-compose.yml), or agents cannot discover it.
 EXPOSE 7053/tcp 7054/udp
 USER nonroot:nonroot
 ENTRYPOINT ["/localdns"]

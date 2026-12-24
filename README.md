@@ -12,14 +12,15 @@ open http://plex.lan
 Bare names (`test-vm1`) and full names (`test-vm1.lan`) both work; `plex` is a
 custom name defined by the admin.
 
-**Status:** M1–M4 done — the main node (`localdns server`: registry, HTTPS
+**Status:** M1–M5 done — the main node (`localdns server`: registry, HTTPS
 API, tokens, admin CLI, Docker image), the agent (`localdns agent`: joins,
 registers its hostname and LAN IP, heartbeats, follows IP changes, keeps the
 name map in sync and cached on disk, `localdns status`), the agent's DNS
-responder on loopback (`localdns resolve`) and the OS integration with
-`localdns install` / `uninstall` (M4: macOS and Linux). Discovery (no `server`
-needed) comes in M5. See [docs/DESIGN.md](docs/DESIGN.md); the macOS
-real-machine test is in [docs/TESTING-M4.md](docs/TESTING-M4.md).
+responder on loopback (`localdns resolve`), the OS integration with
+`localdns install` / `uninstall` (M4: macOS and Linux) and main-node discovery
+by UDP broadcast, so no `server` address is needed (M5, `localdns discover`).
+See [docs/DESIGN.md](docs/DESIGN.md); real-machine tests are in
+[docs/TESTING-M4.md](docs/TESTING-M4.md) and [docs/TESTING-M5.md](docs/TESTING-M5.md).
 
 ## How it works
 
@@ -30,9 +31,10 @@ real-machine test is in [docs/TESTING-M4.md](docs/TESTING-M4.md).
   it on disk, and answers `*.lan` lookups from a tiny DNS server on loopback.
 - The OS is pointed at that responder (macOS `/etc/resolver` + search domain,
   Linux systemd-resolved), or a managed block is written to `/etc/hosts`.
-- Agents find the main node by UDP broadcast if no address is configured.
-  A join token is always required; the API is HTTPS with a self-signed
-  certificate pinned through the token.
+- Agents find the main node by UDP broadcast (port 7054) if no address is
+  configured, and remember it. A join token is always required; the API is
+  HTTPS with a self-signed certificate pinned through the token, and a
+  discovered server is used only if its certificate matches that pin.
 
 ## Build and test
 
@@ -47,20 +49,25 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o localdns-linux-amd64 ./cmd/loc
 All OS-integration tests run against a temp directory and a fake command
 runner; nothing touches the machine's DNS. `scripts/e2e-linux-hosts.sh` runs a
 real agent in hosts mode inside a throwaway Docker container (see its header).
+`sh scripts/e2e-docker-discovery.sh` tests discovery with real broadcasts
+between containers on a throwaway Docker network.
 
 ## Install the agent on a machine (macOS, Linux with systemd)
 
 Get the join token with `localdns server token` on the main node, then:
 
 ```
-sudo ./localdns install --server 192.168.1.10 --join-token "ldj1-…"
+sudo ./localdns install --join-token "ldj1-…"
 localdns status
 ping test-vm1.lan
 ssh root@test-vm1
 sudo localdns uninstall
 ```
 
-`status` should show `os: … applied, healthy`. `uninstall` stops the agent and
+Without `--server` the agent finds the main node by broadcast (below); add
+`--server 192.168.1.10` to use a fixed address instead (discovery is then off).
+`status` should show `main node: … (discovered) — connected` and
+`os: … applied, healthy`. `uninstall` stops the agent and
 undoes every change; `uninstall --purge` also deletes the config and the node
 identity.
 
@@ -96,6 +103,42 @@ shows a `warn search order` line in this case. Workarounds: use `name.lan`, add
 `lan` as a search domain in the VPN's DNS settings (Tailscale admin console →
 DNS), or avoid identical machine names. (`search_first = true`, the default,
 still puts `lan` before other non-primary search domains.)
+
+## Finding the main node (discovery)
+
+With `server` empty in `agent.conf`, the agent sends a small UDP query to port
+7054 on every LAN interface's broadcast address (e.g. `192.168.1.255`) and to
+`255.255.255.255`, three times one second apart, then backs off up to 60 s.
+VPN, tunnel, container and loopback interfaces are skipped. The main node
+answers with its API address and certificate fingerprint. The agent uses an
+answer only if the fingerprint matches its join token **and** a TLS connection
+pinned to that fingerprint succeeds, so a forged answer cannot redirect it. If
+several main nodes with the same certificate answer, the lowest address wins
+(and it is logged).
+
+The address found is saved in `agent.json` and used directly on the next
+start (`(remembered)` in `status`). The agent searches again only after the
+main node has been unreachable for 2 minutes (and at least 4 requests failed);
+it then switches only to a server with the same certificate, keeping its node
+identity.
+
+The main node answers only queries padded to at least the size of its answer
+(no traffic amplification), rate-limits answers per sender and in total, and
+ignores anything malformed. It listens on `0.0.0.0:7054`; set
+`discovery = ""` in `server.conf` to turn it off, or `advertise = "IP[:port]"`
+to hand out a fixed address.
+
+To see what answers on a LAN (changes nothing; run with sudo so it can read the
+join token from `agent.conf`, or pass `--join-token`):
+
+```
+sudo localdns discover
+```
+
+It prints the addresses it broadcast to, the skipped interfaces and one line
+per answer with `MATCH` (fingerprint equals the join token's) and `TLS`
+(pinned connection works); the one an agent would use is marked `← chosen`.
+`--target 192.168.1.10` asks one address directly instead of broadcasting.
 
 ## Run the main node locally (try it out)
 
@@ -138,8 +181,8 @@ other types get an empty answer, unknown names NXDOMAIN) and refuses everything
 else. `dig` and `nslookup` bypass macOS's resolver routing, so they always need
 `@127.0.0.1 -p 5335`.
 
-On a real agent machine, put `server`, `join_token` (and optionally `name`) in
-`/etc/localdns/agent.conf`; the agent keeps its identity in `agent.json` (0600),
+On a real agent machine, put `join_token` (and optionally `server` and `name`)
+in `/etc/localdns/agent.conf`; the agent keeps its identity in `agent.json` (0600),
 the last map in `map.json` and its live status in `status.json` in its state dir.
 
 The data dir holds `state.json`, `tls.crt`/`tls.key`, `join.token` and
@@ -152,3 +195,8 @@ use `--server <nas-ip> --admin-token-file <file>` (or `LOCALDNS_ADMIN_TOKEN`).
 `/volume1/docker/localdns`, create a Container Manager project from that folder,
 and it builds and starts the server with host networking and `./data` as the
 data volume. Details, permissions and admin via `docker exec`: DESIGN.md §12.
+
+Host networking (`network_mode: host`) is required: broadcasts never reach a
+container on Docker's bridge network, and the API address it hands out would
+be the container's. If the DSM firewall is on, allow 7053/tcp and 7054/udp
+from the LAN. The real-LAN test procedure is in [docs/TESTING-M5.md](docs/TESTING-M5.md).

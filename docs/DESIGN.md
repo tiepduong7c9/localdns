@@ -3,9 +3,11 @@
 Status: **accepted** (2026-12-24). Open questions resolved (§16).
 M1 (main node: registry, API, tokens, admin CLI, Docker image), M2 (agent:
 register, heartbeat, IP watch, map sync, offline cache, `status`), M3 (agent's
-loopback DNS responder, `localdns resolve`) and M4 (OS integration, `install` /
-`uninstall`; §9.7) are implemented. M4 macOS verified on the user's Mac
-2026-12-24 (docs/TESTING-M4.md).
+loopback DNS responder, `localdns resolve`), M4 (OS integration, `install` /
+`uninstall`; §9.7) and M5 (main-node discovery by UDP broadcast, remembered
+address, rediscovery, `localdns discover`; §7.1) are implemented. M4 macOS
+verified on the user's Mac 2026-12-24 (docs/TESTING-M4.md); the M5 real-LAN
+test (Synology + Mac) is in docs/TESTING-M5.md.
 
 localdns gives every machine on a home/office LAN a stable name that resolves
 through DNS, like Tailscale MagicDNS but with no cloud and no tunnel:
@@ -277,9 +279,9 @@ always serves its own name. `localdns status` shows `main node: … unreachable 
   with a warning (it is only a cache). A corrupt `agent.json` is a startup error
   (it holds the identity; delete it to register as a new node). `agent.json` is
   forced to 0600 if its mode is looser.
-- **Server address seam for M5**: `agent.Locator` (`Locate(ctx) (addr, error)`);
-  M2 has only `StaticLocator` (config `server`). An empty `server` is a config
-  error until discovery exists.
+- **Server address seam**: `agent.Locator` (`Locate(ctx) (addr, error)`):
+  `StaticLocator` for a configured `server`; since M5 an empty `server` means
+  discovery (`discovery.Locator`, §7.1).
 - **Shutdown**: SIGINT/SIGTERM cancel the context; both loops stop, pending
   requests are aborted and `status.json` is rewritten with `running: false`. The
   node is not deregistered (that is `uninstall`).
@@ -315,12 +317,111 @@ type 2 = reply  {"nonce":"…","api":"192.168.1.10:7053","fp":"<cert fp>",
   New fields may be added to the JSON; unknown fields are ignored. A breaking
   change bumps the header version; the server answers each version it supports.
 - Server rate-limits replies (e.g. 20/s total) to avoid being a broadcast amplifier;
-  replies are smaller than queries plus a few bytes.
+  replies are smaller than queries plus a few bytes. *(M5: stricter — a reply is
+  never larger than its query; queries are padded, §7.1.)*
 - The agent saves the found address in its state file. It rediscovers only when
   the server has been unreachable for 2 min (≥ 4 failed attempts), and then only
   switches to a server with the same fingerprint.
 - Docker on Synology must use **host networking**, otherwise broadcasts never reach
   the container (and the reply address is wrong).
+
+### 7.1 Implementation (M5)
+
+- **Package** `internal/discovery`: wire format (`EncodeQuery`/`EncodeReply`,
+  `Decode`, `ParseQuery`/`ParseReply`), `Responder` (server), `Prober` (one
+  round of sends + reply collection), `Locator` (an `agent.Locator`), interface
+  filtering. Sockets, interfaces, clock and the TLS check are injectable.
+- **Packets**: header as above; the two reserved bytes are ignored (may become
+  flags), any header version ≠ 1 is dropped. Payload is one JSON object (no
+  trailing data; unknown fields ignored). Query `{"nonce","want":[1],"pad"}`;
+  `nonce` = 16 random bytes, lowercase hex, required; `want` (optional) must
+  contain 1. Reply `{"nonce","api","fp","suffix","epoch","ver":[1],"host"}`;
+  `api` must be `IPv4:port` (unicast or loopback), `fp` non-empty; `host` (the
+  server's hostname, ≤ 64 chars) is for display only.
+- **No amplification**: queries are padded with `pad` to exactly 512 bytes, and
+  the responder never sends a reply larger than the query it answers (an
+  unpadded query gets no answer). Largest realistic reply ≈ 330 bytes.
+- **Responder** (server): `udp4` on `discovery` (default `:7054` = 0.0.0.0, so
+  limited and directed broadcasts arrive; `discovery = ""` disables it; a bind
+  failure is a startup error that names the setting). Drops silently: packets
+  > 512 bytes or malformed, replies, sources that are not unicast IPv4 (or
+  loopback) or have port 0. Rate limits (token buckets): 4 replies/s per
+  source IP (burst 8 — three tries arriving over two broadcast paths fit), 50/s
+  in total (burst 100), at most 4096 tracked sources (then new sources are
+  refused until idle ones are swept). `api` = `advertise` (`IP` or `IP:port`,
+  port default = API port; validated as unicast LAN IPv4) or the local address
+  the OS uses to reach the sender (UDP "connect", no packet) + the API
+  listener's port. Counters (received, replied, malformed, ignored, limited,
+  errors) are in `GET /v1/admin/status` → `discovery` and in the server's
+  `localdns status`.
+- **Targets** (agent): explicit `Prober.Targets` (tests; `discover --target`)
+  replace broadcasting. Otherwise every interface that is up, broadcast-capable,
+  not loopback, not point-to-point, and not named like a tunnel/VPN/container/
+  Apple-P2P link (`utun tun tap tailscale wg zt ppp ipsec gif stf docker br-
+  veth virbr cni flannel lxc lxd awdl llw anpi ap1`) contributes the directed
+  broadcast of each IPv4 prefix /8–/30 that is not link-local (deduplicated),
+  plus `255.255.255.255`. Go sets `SO_BROADCAST` on UDP sockets, so no syscall
+  code is needed. A send error on one target is recorded, not fatal.
+- **Round**: send to all targets 3 times 1 s apart, listen until 1 s after the
+  last send; replies must echo the nonce (everything else is counted and
+  dropped, e.g. our own looped-back query), duplicates (same source, api, fp)
+  are collapsed. The Locator ends the round 500 ms after the first reply whose
+  `fp` matches the join token.
+- **Verification**: a reply is only a hint. Candidates (one per `api`, sorted
+  by address) whose `fp` matches the join token are checked with
+  `GET /v1/health` over TLS pinned to the token's fingerprint (5 s, at most 8
+  candidates). Only verified candidates count. Several verified → the **lowest
+  address** wins (deterministic; logged as a warning with all addresses).
+  None → `ErrNotFound` with a summary ("no answer…", or per-candidate reason:
+  fingerprint mismatch / TLS failure).
+- **Agent** (discovery mode = `server` empty; a configured `server` disables
+  discovery entirely): at start, a remembered address is used directly if
+  `agent.json` has `server` **and** `server_fp` equal to the join token's
+  fingerprint (another token → ignored, discovery runs). Otherwise discovery
+  rounds run until one succeeds (backoff 1 s → 60 s with jitter); names are
+  served from the cache meanwhile. The found address is saved at once
+  (`server`, `server_fp`). A `rediscoverLoop` checks every IP-check interval:
+  once the server has been **unreachable for ≥ 2 min and ≥ 4 requests in a
+  row failed** with network errors (TLS pin failures count; HTTP errors do
+  not — the server answered), it runs rounds (backoff 1 s → 60 s) until the
+  server answers again or another verified address is found. Same address
+  found → it answers again (verified), keep it. New address → switch: new
+  pinned client, the **node key is kept** (same certificate = same main
+  node), the pending long-poll to the old address is aborted, the address is
+  saved. Thresholds are `Options` fields (tests use milliseconds).
+- **Status**: `status.json` gets `server_source` (`configured` / `discovered`
+  / `remembered`) and `discovery: {state, port, rounds, last_round,
+  last_found, found, last_error, next_round}` (states `idle`, `searching`,
+  `found`, `remembered`, `failed`, `rediscovering`). `localdns status` shows
+  `main node: <addr> (<source>)` and a `discovery:` line with the last result.
+- **`localdns discover [--join-token t] [--target ip[:port]]… [--port p]
+  [--wait 3s] [--config f]`**: one round, prints targets, skipped interfaces
+  (with reason), the pinned fingerprint and one line per answer with
+  fingerprint match and TLS result; `← chosen` marks what an agent would use.
+  Token from the flag, `LOCALDNS_JOIN_TOKEN` or `agent.conf` (root-only file);
+  without one it still lists answers (match `?`). Exit 1 if nothing usable.
+- **`install`** no longer needs `--server`: it prints a note that discovery
+  will be used and, as root, runs one round as a reachability check (warning
+  only).
+- **Tests**: codec round trips, header/version/payload rejection table,
+  forward compatibility (unknown fields, reserved bits), fuzzing (`FuzzParse`:
+  parsers and `Responder.Handle` never panic and never reply with more bytes
+  than received), no-amplification, rate limiter (burst, refill, global cap,
+  bounded table + sweep), silent drops, interface filtering table, directed
+  broadcast math, prober (foreign packets, retries, cancel, broadcast target
+  list via a recording socket), locator on loopback (found, wrong fingerprint
+  rejected, forged reply pointing at another certificate fails TLS, no answer,
+  several servers → lowest), server responder + admin counters + bind
+  conflict, agent (discover → remember → restart uses the remembered address
+  without a round; rogue server with another certificate never used;
+  rediscovery switches after the threshold keeping the node key and follows
+  the new map; nothing before the threshold; remembered address with another
+  fingerprint ignored), CLI (`discover`, `status`, `install` without
+  `--server`). `scripts/e2e-docker-discovery.sh`: real broadcast on a Docker
+  bridge network — `discover` lists the real and a rogue server (match yes/no),
+  an agent without `server` registers, a restart uses the remembered address,
+  and with `E2E_REDISCOVER=1` the main node moves to another IP (same data)
+  and the agent switches after ~2 min without registering again.
 
 ## 8. Agent local resolver
 
@@ -643,7 +744,7 @@ dependency now and an easy switch to a TOML library later.
 
 `/etc/localdns/agent.conf` (macOS + Linux)
 ```toml
-server      = ""            # "192.168.1.10:7053" (port optional); empty = discovery (M5; required until then)
+server      = ""            # "192.168.1.10:7053" (port optional); empty = discovery by broadcast (§7)
 join_token  = "ldj1-…"      # required; keep the file 0600 (the agent warns if it is world-readable)
 name        = ""            # empty = normalised hostname
 suffix      = "lan"         # must match server; server's value wins and is logged on mismatch
@@ -654,6 +755,7 @@ keep_hosts_on_stop = false   # true = leave the hosts block in place on a clean 
 search_first = true          # macOS: low SearchOrder, lan before other supplemental domains (not before a primary VPN); §9.1
 state_dir   = ""            # empty = platform default (below); env LOCALDNS_STATE_DIR
 ip          = ""            # fixed LAN IPv4 to register; empty = auto-detect (§6.1)
+discovery_port = 7054       # main node's discovery port (UDP); only used with server empty
 ```
 `localdns agent` flags override the file: `-config` (default
 `/etc/localdns/agent.conf`, skipped if absent), `-state-dir`, `-server`,
@@ -668,8 +770,8 @@ needs root, so unprivileged runs set `-listen 127.0.0.153:5335` or similar.
 automatically when `-config` is not given; this is how the Docker image is configured)
 ```toml
 listen        = ":7053"
-discovery     = ":7054"     # empty = disabled (M5; accepted but unused in M1)
-advertise     = ""          # IP:port to hand out in discovery; empty = auto
+discovery     = ":7054"     # UDP discovery responder (0.0.0.0:7054); empty = disabled
+advertise     = ""          # "IP" or "IP:port" handed out by discovery; empty = address facing each agent
 suffix        = "lan"
 data_dir      = "/var/lib/localdns"   # env LOCALDNS_DATA_DIR overrides the default (Docker: /data)
 register_self = true
@@ -693,11 +795,12 @@ localdns server   [-config f]            run the main node (foreground)
 localdns server token [--rotate]         print / rotate the join token
 localdns agent    [-config f]            run the agent (foreground)
 localdns agent --cleanup                 undo all OS changes, then exit
-localdns install  [agent] --server s --join-token t [--name n] [--mode m] [--ip a]   install service (root)
+localdns install  [agent] --join-token t [--server s] [--name n] [--mode m] [--ip a]   install service (root); no --server = discovery
 localdns uninstall [--purge]             remove service + OS changes; --purge: config + state too (root)
 
 localdns status                          agent: server, own name/IP, map version, last sync; + main node if admin token found
 localdns resolve  <name> [--type t] [--tcp] [--dns addr]   ask the agent's responder directly (§8.1)
+localdns discover [--join-token t] [--target a] [--wait d]  one discovery round, list answers (§7.1)
 localdns names    ls                     list all names (auto + manual)
 localdns names    add <name> <ip> [--comment c] [--force]
 localdns names    rm  <name>
@@ -777,6 +880,14 @@ Both: give the NAS a static IP / DHCP reservation; if the DSM firewall is on,
 allow 7053/tcp and 7054/udp from the LAN. The NAS does **not** run an agent and
 does not serve :53.
 
+Discovery (M5) needs the container on the host network: the responder binds
+`0.0.0.0:7054` inside the container, which with `network_mode: host` is the
+NAS's own wildcard address, so LAN broadcasts arrive; on a bridge network they
+stop at the Docker host and the reply would carry the container's address.
+With host networking the auto-detected `api` is the NAS address facing each
+agent; `advertise = "<NAS-IP>"` in `server.conf` pins it. Real-LAN procedure:
+docs/TESTING-M5.md.
+
 ## 13. Testing strategy
 
 Never touches this Mac's live DNS/network config; no sudo in tests.
@@ -791,8 +902,8 @@ Never touches this Mac's live DNS/network config; no sudo in tests.
   long-poll wake-up timing, server restart (epoch), server down (cache served),
   auth failures. DNS responder on `127.0.0.1:0` queried with a stdlib-built client.
 - **Discovery tests**: server and agent bound to `127.0.0.1` with the
-  broadcast address injected (interface for "where to send" is mockable); real
-  broadcast only in the Linux sandbox below.
+  target address injected (interfaces and sockets are mockable); real
+  broadcast only between containers on a Docker bridge network (§7.1).
 - **OS integration**: all writers take a root path (`/etc` → `t.TempDir()`) and a
   command runner interface (scutil/systemctl/networksetup recorded, not run).
   Assert exact files/commands for apply and cleanup.
@@ -809,7 +920,7 @@ Never touches this Mac's live DNS/network config; no sudo in tests.
 | **M2** ✅ | Agent: register, heartbeat, IP watch, long-poll sync, disk cache, `status` | Multi-agent loopback test: rename/IP change visible in < 2 s; server-down test |
 | **M3** ✅ | DNS responder on loopback; `localdns resolve`; DNS status in `status` (hosts-file writer moved to M4 with the rest of the OS integration) | DNS unit + fuzz + loopback integration tests pass |
 | **M4** ✅ | OS integration macOS (resolver file + scutil) and Linux (resolved drop-in, hosts); hosts-file mode writer (table tests, temp root); install/uninstall; launchd/systemd units. resolv.conf mode deferred | Unit/loopback tests + Linux hosts-mode container e2e pass; macOS verified by the user 2026-12-24 (bare names behind a primary-resolver VPN: documented limitation, §9.1) |
-| **M5** | Discovery (broadcast), remembered server, rediscovery | Loopback + sandbox tests; Synology test with host networking |
+| **M5** ✅ | Discovery (broadcast), remembered server, rediscovery, `localdns discover` (§7.1) | Unit/fuzz/loopback tests + Docker bridge broadcast e2e pass; Synology + Mac test (docs/TESTING-M5.md) pending |
 | Later | Windows (NRPT + service), AAAA/IPv6, web UI, encryption/tunnel phase, packaging (Homebrew tap, .deb, Synology SPK) | — |
 
 ## 15. Dependencies
@@ -886,3 +997,21 @@ Implementation choices made in M4:
 - Service names: launchd `localdns.agent`, systemd `localdns-agent.service`.
 - The agent creates `agent.json` only after the responder bind and the
   OS-integration setup succeed; SIGTERM is handled from the start of `agent`.
+
+Implementation choices made in M5:
+- No amplification by construction: queries are padded to 512 bytes and a
+  reply is never larger than its query (the draft allowed "a few bytes" more).
+- Several verified main nodes → the lowest address wins, not the first reply
+  (deterministic); it is logged.
+- A reply is never trusted by itself: fingerprint match **and** a pinned TLS
+  `GET /v1/health` are required before an address is used.
+- The remembered address is stored with the fingerprint it was verified
+  against (`server_fp` in `agent.json`) and ignored after a join-token change.
+- At start the remembered address is used without probing; rediscovery
+  thresholds: unreachable ≥ 2 min **and** ≥ 4 consecutive failed requests;
+  rounds back off 1 s → 60 s. A switch keeps the node key.
+- The reply carries the server's hostname (`host`, display only).
+- Rate limits: 4/s per source (burst 8), 50/s total (burst 100), ≤ 4096 sources.
+- New agent key `discovery_port`; `advertise` accepts `IP` or `IP:port`;
+  `install` without `--server` runs one discovery round as its check.
+- `localdns discover` added for troubleshooting.
