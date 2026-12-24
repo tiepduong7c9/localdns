@@ -1,19 +1,25 @@
 # localdns main node for Synology Container Manager (DSM 7.x) or plain Docker Compose.
 #
-# Container Manager: Project → Create → choose the folder that holds this file
-# and the source (e.g. /volume1/docker/localdns) → "Use existing docker-compose.yml".
-# It builds the image from the Dockerfile on first start.
+# Container Manager: Project → Create → path: the folder that holds this file
+# (e.g. /volume1/docker/localdns) → "Use existing docker-compose.yml". It pulls
+# the published image (linux/amd64 and linux/arm64); no source code is needed.
+# To update to a newer image, over SSH in that folder:
+# `sudo docker compose pull` then `sudo docker compose up -d`.
 #
 # Data (state.json, tls.crt/tls.key, join.token, admin.token) lives in ./data
 # next to this file. Back it up: losing tls.key invalidates every join token.
 
 services:
   localdns:
-    build:
-      context: .
-      args:
-        VERSION: dev
-    image: localdns:latest
+    image: ghcr.io/tiepduong7c9/localdns:latest
+    # Pin a release instead of following latest, e.g. ghcr.io/tiepduong7c9/localdns:0.1
+    # Or build from source instead of pulling: put the repo next to this
+    # file, remove the image line above and uncomment:
+    # build:
+    #   context: .
+    #   args:
+    #     VERSION: dev
+    # image: localdns:local
     container_name: localdns
     # Required: agents find the main node by UDP broadcast on port 7054,
     # and broadcasts only reach the container with host networking (on a
@@ -24,17 +30,21 @@ services:
     network_mode: host
     # The image runs as uid 65532 (distroless "nonroot"). A folder created in
     # File Station belongs to your DSM user, so either:
-    #   a) run as that user: set user to "<uid>:<gid>" (find with `id <dsm-user>` over SSH,
-    #      typically "1026:100"), or
-    #   b) give the folder to 65532 once: sudo chown -R 65532:65532 /volume1/docker/localdns/data
+    #   a) give the data folder to 65532 once (over SSH):
+    #      sudo chown -R 65532:65532 /volume1/docker/localdns/data
+    #   b) or run as your DSM user: set user to "<uid>:<gid>" (find them with
+    #      `id <dsm-user>` over SSH, typically "1026:100")
     # user: "1026:100"
     volumes:
       - ./data:/data
-    # Optional config: put server.conf in ./data (it is read automatically), e.g.
+    # Optional config: put server.conf in ./data (it is read automatically).
+    # On a NAS set at least self_ip to the NAS address, which skips interface
+    # auto-detection. Example:
     #   suffix    = "lan"
     #   self_name = "nas"
-    #   self_ip   = "192.168.1.10"   # recommended on a NAS (skips auto-detection)
-    #   advertise = "192.168.1.10"   # optional: address handed out by discovery (default: the
-    #                                # NAS address facing each agent); discovery = "" turns it off
+    #   self_ip   = "192.168.1.10"
+    # advertise = "192.168.1.10" pins the address handed out by discovery
+    # (default: the NAS address facing each agent); discovery = "" turns
+    # discovery off.
     command: ["server"]
     restart: unless-stopped
