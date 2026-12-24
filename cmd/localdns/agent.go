@@ -129,16 +129,16 @@ func printAgentStatus(w io.Writer, st agent.Status, now time.Time) {
 	default:
 		fmt.Fprintf(tw, "agent:\t%s (pid %d, last update %s); values below may be outdated\n", live, st.PID, ago(st.Updated))
 	}
-	conn := "never contacted"
+	conn := " — never contacted"
 	switch {
 	case live == agent.Stopped:
-		conn = "-"
+		conn = ""
 	case st.Connected:
-		conn = "connected, last contact " + ago(st.LastContact)
+		conn = " — connected, last contact " + ago(st.LastContact)
 	case !st.UnreachableSince.IsZero():
-		conn = fmt.Sprintf("unreachable since %s (%s)", st.UnreachableSince.Local().Format(time.DateTime), ago(st.UnreachableSince))
+		conn = fmt.Sprintf(" — unreachable since %s (%s)", st.UnreachableSince.Local().Format(time.DateTime), ago(st.UnreachableSince))
 	}
-	fmt.Fprintf(tw, "main node:\t%s — %s\n", orDash(st.Server), conn)
+	fmt.Fprintf(tw, "main node:\t%s%s\n", orDash(st.Server), conn)
 	if st.LastError != "" {
 		fmt.Fprintf(tw, "last error:\t%s\n", st.LastError)
 	}

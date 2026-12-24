@@ -151,6 +151,9 @@ func New(opts Options) (*Agent, error) {
 		return nil, err
 	}
 	opts.setDefaults()
+	if abs, err := filepath.Abs(opts.Config.StateDir); err == nil {
+		opts.Config.StateDir = abs
+	}
 	cfg := opts.Config
 	jt, _ := token.Parse(cfg.JoinToken, token.Join) // validated above
 	if err := os.MkdirAll(cfg.StateDir, 0o755); err != nil {
