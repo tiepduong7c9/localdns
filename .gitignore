@@ -1,0 +1,6 @@
+# build outputs
+/localdns
+/dist/
+# local test data
+/.smoke/
+/data/

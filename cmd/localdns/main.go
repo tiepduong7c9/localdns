@@ -1,0 +1,238 @@
+// Command localdns: stable LAN names without a cloud.
+//
+// M1 implements the main node (`localdns server`) and the admin CLI.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"localdns/internal/server"
+	"localdns/internal/token"
+)
+
+// version is set at build time: -ldflags "-X main.version=v0.1.0".
+var version = "dev"
+
+const usage = `localdns — stable names for the machines on your LAN
+
+Usage:
+  localdns server [-config f] [-data-dir d] [-listen addr]   run the main node (foreground)
+  localdns server token [--rotate]                           print / rotate the join token
+
+  localdns status                                            main node status and warnings
+  localdns names ls                                          list all names (auto + manual)
+  localdns names add <name> <ip> [--comment c] [--force]     add or replace a custom name
+  localdns names rm <name>                                   remove a custom name
+  localdns nodes ls                                          list registered nodes
+  localdns nodes rename <id|name> <new-name>                 rename a node
+  localdns nodes rm <id|name>                                remove a node (its key stops working)
+  localdns version
+
+Admin commands talk to the main node's API. Options:
+  --server host[:port]      main node (default 127.0.0.1:7053, env LOCALDNS_SERVER)
+  --admin-token-file f      admin token file (env LOCALDNS_ADMIN_TOKEN holds the token itself)
+  --data-dir d              read admin.token from here (default: the server's data dir)
+`
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// run executes the CLI and returns the exit code.
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, usage)
+		return 2
+	}
+	var err error
+	switch cmd, rest := args[0], args[1:]; cmd {
+	case "server":
+		if len(rest) > 0 && rest[0] == "token" {
+			err = cmdServerToken(rest[1:], stdout)
+		} else {
+			err = cmdServer(rest, stderr)
+		}
+	case "status":
+		err = cmdStatus(rest, stdout)
+	case "names":
+		err = cmdNames(rest, stdout)
+	case "nodes":
+		err = cmdNodes(rest, stdout)
+	case "version", "-version", "--version":
+		fmt.Fprintln(stdout, "localdns", version)
+	case "help", "-h", "-help", "--help":
+		fmt.Fprint(stdout, usage)
+	default:
+		fmt.Fprintf(stderr, "localdns: unknown command %q\n\n%s", cmd, usage)
+		return 2
+	}
+	var ue usageError
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, flag.ErrHelp):
+		return 0
+	case errors.As(err, &ue):
+		fmt.Fprintf(stderr, "localdns: %v\n", err)
+		return 2
+	default:
+		fmt.Fprintf(stderr, "localdns: %v\n", err)
+		return 1
+	}
+}
+
+type usageError string
+
+func (e usageError) Error() string { return string(e) }
+
+// parseArgs parses flags that may appear before, between or after
+// positional arguments ("names add plex 1.2.3.4 --comment tv").
+func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
+	fs.SetOutput(io.Discard)
+	var pos []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil, err
+			}
+			return nil, usageError(err.Error())
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return pos, nil
+		}
+		pos = append(pos, args[0])
+		args = args[1:]
+	}
+}
+
+// serverConfig builds the server config: defaults < config file < flags.
+// Without -config, <data-dir>/server.conf is used if it exists.
+func serverConfig(configPath, dataDir string, set map[string]bool) (server.Config, error) {
+	cfg := server.DefaultConfig()
+	if set["data-dir"] {
+		cfg.DataDir = dataDir
+	}
+	if configPath == "" {
+		if p := filepath.Join(cfg.DataDir, "server.conf"); fileExists(p) {
+			configPath = p
+		}
+	}
+	if configPath != "" {
+		if err := server.LoadConfigFile(configPath, &cfg); err != nil {
+			return cfg, err
+		}
+		if set["data-dir"] {
+			cfg.DataDir = dataDir
+		}
+	}
+	return cfg, nil
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func flagsSet(fs *flag.FlagSet) map[string]bool {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	return set
+}
+
+func cmdServer(args []string, stderr io.Writer) error {
+	fs := flag.NewFlagSet("server", flag.ContinueOnError)
+	configPath := fs.String("config", "", "config file (default: <data-dir>/server.conf if present)")
+	dataDir := fs.String("data-dir", server.DefaultDataDir(), "data directory")
+	listen := fs.String("listen", "", "API listen address (default :7053)")
+	verbose := fs.Bool("v", false, "debug logging")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return usageError(fmt.Sprintf("server: unexpected argument %q", pos[0]))
+	}
+	set := flagsSet(fs)
+	cfg, err := serverConfig(*configPath, *dataDir, set)
+	if err != nil {
+		return err
+	}
+	if set["listen"] {
+		cfg.Listen = *listen
+	}
+	level := slog.LevelInfo
+	if *verbose {
+		level = slog.LevelDebug
+	}
+	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
+
+	s, err := server.New(cfg, version, log)
+	if err != nil {
+		return err
+	}
+	log.Info("join token for agents: run `localdns server token` (keep it secret)")
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return s.ListenAndServe(ctx)
+}
+
+func cmdServerToken(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("server token", flag.ContinueOnError)
+	rotate := fs.Bool("rotate", false, "create a new join token (existing nodes keep working)")
+	configPath := fs.String("config", "", "server config file")
+	var af adminFlags
+	af.register(fs)
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return usageError(fmt.Sprintf("server token: unexpected argument %q", pos[0]))
+	}
+	set := flagsSet(fs)
+	cfg, err := serverConfig(*configPath, af.dataDir, set)
+	if err != nil {
+		return err
+	}
+	af.dataDir = cfg.DataDir
+
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+	if !*rotate {
+		// On the server host, read the file directly (works while the server is stopped).
+		if t, err := server.ReadTokenFile(filepath.Join(cfg.DataDir, server.JoinTokenFile), token.Join); err == nil {
+			fmt.Fprintln(stdout, t.String())
+			return nil
+		}
+		c, err := af.client()
+		if err != nil {
+			return err
+		}
+		tok, err := c.JoinToken(ctx)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, tok)
+		return nil
+	}
+	c, err := af.client()
+	if err != nil {
+		return err
+	}
+	tok, err := c.RotateJoinToken(ctx)
+	if err != nil {
+		return fmt.Errorf("rotate (the server must be running): %w", err)
+	}
+	fmt.Fprintln(stdout, tok)
+	return nil
+}

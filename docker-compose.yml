@@ -1,0 +1,34 @@
+# localdns main node for Synology Container Manager (DSM 7.x) or plain Docker Compose.
+#
+# Container Manager: Project → Create → choose the folder that holds this file
+# and the source (e.g. /volume1/docker/localdns) → "Use existing docker-compose.yml".
+# It builds the image from the Dockerfile on first start.
+#
+# Data (state.json, tls.crt/tls.key, join.token, admin.token) lives in ./data
+# next to this file. Back it up: losing tls.key invalidates every join token.
+
+services:
+  localdns:
+    build:
+      context: .
+      args:
+        VERSION: dev
+    image: localdns:latest
+    container_name: localdns
+    # Required: UDP broadcast discovery (M5) only reaches the container with
+    # host networking, and the API must see agents' real source addresses.
+    network_mode: host
+    # The image runs as uid 65532 (distroless "nonroot"). A folder created in
+    # File Station belongs to your DSM user, so either:
+    #   a) run as that user: set user to "<uid>:<gid>" (find with `id <dsm-user>` over SSH,
+    #      typically "1026:100"), or
+    #   b) give the folder to 65532 once: sudo chown -R 65532:65532 /volume1/docker/localdns/data
+    # user: "1026:100"
+    volumes:
+      - ./data:/data
+    # Optional config: put server.conf in ./data (it is read automatically), e.g.
+    #   suffix    = "lan"
+    #   self_name = "nas"
+    #   self_ip   = "192.168.1.10"   # recommended on a NAS (skips auto-detection)
+    command: ["server"]
+    restart: unless-stopped
