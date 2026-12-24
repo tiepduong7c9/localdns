@@ -4,3 +4,5 @@
 # local test data
 /.smoke/
 /data/
+/agent-state/
+/agent.conf

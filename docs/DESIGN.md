@@ -1,7 +1,8 @@
 # localdns — Design
 
 Status: **accepted** (2026-12-24). Open questions resolved (§16).
-M1 (main node: registry, API, tokens, admin CLI, Docker image) is implemented.
+M1 (main node: registry, API, tokens, admin CLI, Docker image) and M2 (agent:
+register, heartbeat, IP watch, map sync, offline cache, `status`) are implemented.
 
 localdns gives every machine on a home/office LAN a stable name that resolves
 through DNS, like Tailscale MagicDNS but with no cloud and no tunnel:
@@ -64,7 +65,7 @@ One binary, `localdns`, with sub-commands for each role.
 - **Agent** (`localdns agent`): long-running daemon (launchd on macOS, systemd on
   Linux). Needs root because it edits resolver config (installer asks; see §9).
 - **CLI** (`localdns names …`, `localdns status`, …): short-lived commands that talk
-  to the server API (admin) or the local agent (status, via a Unix socket).
+  to the server API (admin) or read the local agent's status file (§11).
 
 ## 3. Registry data model
 
@@ -238,7 +239,47 @@ Server side: every state change bumps `Version` and wakes all waiting long-polls
 
 **Offline cache**: `<statedir>/map.json` (0644, contains only names and LAN IPs).
 If the server is unreachable the agent serves the cached map indefinitely and
-always serves its own name. `localdns status` shows `server: unreachable since …`.
+always serves its own name. `localdns status` shows `main node: … unreachable since …`.
+
+### 6.1 Agent implementation (M2)
+
+- **Package** `internal/agent`. `agent.New` loads `agent.json` (or creates a new
+  node ID) and `map.json` without touching the network, so names resolve from the
+  cache before the first contact. `Run` runs two goroutines: a **control loop**
+  (register / heartbeat / IP watch) and a **map loop** (long-poll).
+- **Name table** for M3: `agent.Source` with `Lookup(name)` (name with or without
+  the suffix/trailing dot, case-insensitive), `Snapshot()` (immutable, sorted
+  records) and `Watch()` (snapshot + channel closed on the next change, so no
+  change is missed). The table merges the server map with the agent's **own
+  record** using the locally detected IP: the own name works with no map at all
+  and follows an IP change instantly. If the map gives the own name to another
+  node, the map wins.
+- **IP watch**: every 5 s `DialIPSource` (UDP "connect" to the server, read
+  `LocalAddr`, IPv4 only). Config `ip = "…"` pins the address instead (needed when
+  the server runs on the same machine, since loopback IPs are rejected). The IP
+  source is a function, injected in tests.
+- **Heartbeat interval**: the server's `heartbeat_s` (30 s); config `heartbeat`
+  may only shorten it (a longer value would make the node flap offline).
+- **Re-registration**: `401 unknown_node` on heartbeat or map → the key is dropped
+  (removed from `agent.json`) and the agent registers again at once. The agent
+  also registers again at start if `name` in the config differs from the name
+  it registered with. A rename by the admin reaches the agent through the map
+  (record with its node ID) and the heartbeat response, and is saved in `agent.json`.
+- **Errors**: register/heartbeat/map failures back off 1 s → 30 s with jitter.
+  HTTP errors from the server (4xx/5xx) count as "reachable, but refused"; network
+  errors as "unreachable". A pending long-poll ended by server shutdown (304) is
+  simply retried.
+- **Cache**: written atomically after every new map. On load, invalid records
+  (bad names, non-IPv4, duplicates) are dropped; an unreadable cache is ignored
+  with a warning (it is only a cache). A corrupt `agent.json` is a startup error
+  (it holds the identity; delete it to register as a new node). `agent.json` is
+  forced to 0600 if its mode is looser.
+- **Server address seam for M5**: `agent.Locator` (`Locate(ctx) (addr, error)`);
+  M2 has only `StaticLocator` (config `server`). An empty `server` is a config
+  error until discovery exists.
+- **Shutdown**: SIGINT/SIGTERM cancel the context; both loops stop, pending
+  requests are aborted and `status.json` is rewritten with `running: false`. The
+  node is not deregistered (that is `uninstall`).
 
 The server's IP from the agent's point of view is either configured
 (`server = "192.168.1.10:7053"`) or remembered from discovery (§7).
@@ -423,15 +464,23 @@ dependency now and an easy switch to a TOML library later.
 
 `/etc/localdns/agent.conf` (macOS + Linux)
 ```toml
-server      = ""            # "192.168.1.10:7053"; empty = discovery
-join_token  = "ldj1-…"      # required
+server      = ""            # "192.168.1.10:7053" (port optional); empty = discovery (M5; required until then)
+join_token  = "ldj1-…"      # required; keep the file 0600 (the agent warns if it is world-readable)
 name        = ""            # empty = normalised hostname
 suffix      = "lan"         # must match server; server's value wins and is logged on mismatch
-mode        = "auto"        # auto | resolver | hosts
-listen      = ""            # empty = platform default (§8)
-heartbeat   = "30s"
-keep_hosts_on_stop = false   # true = leave the hosts block in place on a clean stop
+mode        = "auto"        # auto | resolver | hosts            (M3/M4; validated, unused in M2)
+listen      = ""            # empty = platform default (§8)       (M3)
+heartbeat   = ""            # empty = server's interval (30s); may only be shorter
+keep_hosts_on_stop = false   # true = leave the hosts block in place on a clean stop (M3/M4)
+state_dir   = ""            # empty = platform default (below); env LOCALDNS_STATE_DIR
+ip          = ""            # fixed LAN IPv4 to register; empty = auto-detect (§6.1)
 ```
+`localdns agent` flags override the file: `-config` (default
+`/etc/localdns/agent.conf`, skipped if absent), `-state-dir`, `-server`,
+`-join-token` (visible in `ps`; prefer the file), `-name`, `-ip`, `-v`.
+In M2 the agent needs **no root**: nothing touches system DNS until M4. The
+default state dirs are root-owned, so a normal user sets `-state-dir` or
+`LOCALDNS_STATE_DIR` (dev, tests).
 
 `/etc/localdns/server.conf`, or `server.conf` inside the data dir (read
 automatically when `-config` is not given; this is how the Docker image is configured)
@@ -450,7 +499,9 @@ heartbeat     = "30s"       # interval told to agents; offline after 3×
 Unknown keys are an error (catches typos). Precedence: defaults < file < command-line flags.
 
 State: Linux `/var/lib/localdns/`, macOS `/Library/Application Support/localdns/`
-(`agent.json` node id+key 0600, `map.json`, `applied.json`). Server data dir:
+(dir 0755; `agent.json` node id+key 0600, `map.json` 0644, `status.json` 0644,
+`applied.json` from M4). These are the same paths as the server's default data
+dir; the file names do not overlap. Server data dir:
 `state.json` (0600), `tls.key` (0600), `tls.crt`, `join.token` (0600), `admin.token` (0600), optional `server.conf`.
 
 ## 11. CLI
@@ -463,7 +514,7 @@ localdns agent --cleanup                 undo all OS changes, then exit
 localdns install  agent|server           install service (root)
 localdns uninstall                       remove service + OS changes (root)
 
-localdns status                          agent: server, own name/IP, mode, map version, last sync
+localdns status                          agent: server, own name/IP, map version, last sync; + main node if admin token found
 localdns resolve  <name>                 resolve via the agent (bypasses OS caches)
 localdns names    ls                     list all names (auto + manual)
 localdns names    add <name> <ip> [--comment c] [--force]
@@ -474,13 +525,25 @@ localdns version
 Admin commands use `--server` (default `127.0.0.1:7053` or `LOCALDNS_SERVER`;
 later: the agent's server) and the admin token (§5). Flags may come before or
 after positional arguments (`names add plex 192.168.1.20 --comment tv`).
-`status`/`resolve` talk to the agent over
-`/var/run/localdns.sock` (root-owned, group `admin`/`sudo` readable).
-
-**M1 note**: there is no agent yet, so `localdns status` currently shows the
-**main node's** status via `GET /v1/admin/status` (map version, node counts,
-duplicate-name warnings). From M2 it will show the local agent's status when an
-agent is running, plus the server section.
+**How `status` reads the agent (decided in M2): a status file, not a socket.**
+The agent writes `<statedir>/status.json` (0644, atomic temp + rename) on every
+change (connect/disconnect, new map, rename, IP change) and at least every
+`min(heartbeat, 30 s)`. It holds pid, running flag, start/update times, server,
+connected / last contact / unreachable since / last error, node ID, name, FQDN,
+IP, map epoch/version/record count, last sync, "serving cache" flag and
+warnings. It holds **no secrets** (the node key stays in `agent.json`, 0600).
+`localdns status [--state-dir d]` reads it and judges liveness: `running: false`
+→ *stopped* (clean exit); pid gone → *not running (exited without cleanup)*;
+pid alive but file older than 3× the interval + 10 s → *not responding*.
+If an admin token is found (on the main node, or `--admin-token-file` /
+`LOCALDNS_ADMIN_TOKEN`) the main-node section (`GET /v1/admin/status`) follows;
+on a plain agent machine only the agent section is shown. With no agent status
+and no admin token, `status` fails as in M1.
+Why not a Unix socket: no socket permissions/group setup, no stale socket files,
+no macOS 104-byte path limit in temp dirs, and status still works after the
+agent crashed (last known values). The cost is ≤ 1 small write per 30 s.
+`localdns resolve` (M3) will query the loopback DNS responder directly, so no
+socket is needed for it either.
 
 ## 12. Synology deployment
 
@@ -560,7 +623,7 @@ Never touches this Mac's live DNS/network config; no sudo in tests.
 | | Scope | Done when |
 |---|---|---|
 | **M1** ✅ | Server: registry, state file, name rules, HTTPS API, tokens, admin CLI (`names`, `nodes`, `status`, `server token`), Dockerfile + compose | Unit + loopback API tests pass |
-| **M2** | Agent: register, heartbeat, IP watch, long-poll sync, disk cache, `status` | Multi-agent loopback test: rename/IP change visible in < 2 s; server-down test |
+| **M2** ✅ | Agent: register, heartbeat, IP watch, long-poll sync, disk cache, `status` | Multi-agent loopback test: rename/IP change visible in < 2 s; server-down test |
 | **M3** | DNS responder on loopback; `localdns resolve`; hosts-file mode writer (to a temp root) | DNS + golden-file tests pass |
 | **M4** | OS integration macOS (resolver file + scutil) and Linux (resolved drop-in, resolv.conf, hosts); install/uninstall; launchd/systemd units | Sandbox e2e on Linux; macOS verified on a VM / with user OK |
 | **M5** | Discovery (broadcast), remembered server, rediscovery | Loopback + sandbox tests; Synology test with host networking |
@@ -587,7 +650,7 @@ Everything else is standard library: `net/http`, `crypto/tls`, `crypto/x509`,
 5. **Duplicate hostnames**: auto-suffix `-2`, `-3`, … and surface a warning in status. ✅
 6. **Multi-homed machines**: one IP per node (the one facing the main node). ✅
 7. **Hosts mode on stop**: remove entries on a clean stop; keep them after a crash. ✅
-8. **Dependency** `golang.org/x/net/dns/dnsmessage` for M3: **still open** — ask before M3.
+8. **Dependency** `golang.org/x/net/dns/dnsmessage` for M3: approved by the user (2026-12-24); not added yet (M3). ✅
 9. **Synology**: Docker via Container Manager, host networking, DS920+ (linux/amd64), DSM 7.4.x (§12). ✅
 10. **Repo**: move to GitHub after M2 (with the user's approval at that time). ✅
 
@@ -599,3 +662,9 @@ Implementation choices made in M1 (small refinements of the draft):
 - Extra admin endpoints: `GET /v1/admin/status`, `GET /v1/admin/join-token`.
 - Extra server config keys: `self_ip`, `heartbeat`.
 - Module path is `localdns` for now; it becomes `github.com/<owner>/localdns` at the GitHub move.
+
+Implementation choices made in M2:
+- `status` reads `<statedir>/status.json` instead of a Unix socket (§11).
+- New agent config keys `state_dir` and `ip`; `heartbeat` defaults to the server's interval and can only shorten it (§10).
+- The agent always serves its own record with the locally detected IP, even with no map (§6.1).
+- `localdns agent` runs unprivileged in M2 (root only from M4).

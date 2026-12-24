@@ -9,9 +9,12 @@ ssh root@test-vm1.lan    # full name
 open http://plex.lan     # custom name defined by the admin
 ```
 
-**Status:** M1 done — the main node (`localdns server`: registry, HTTPS API,
-tokens, admin CLI, Docker image). The agent, local DNS responder, OS
-integration and discovery come in M2–M5. See [docs/DESIGN.md](docs/DESIGN.md).
+**Status:** M1 + M2 done — the main node (`localdns server`: registry, HTTPS
+API, tokens, admin CLI, Docker image) and the agent (`localdns agent`: joins,
+registers its hostname and LAN IP, heartbeats, follows IP changes, keeps the
+name map in sync and cached on disk, `localdns status`). The local DNS
+responder, OS integration and discovery come in M3–M5, so names do not resolve
+on the machine yet. See [docs/DESIGN.md](docs/DESIGN.md).
 
 ## How it works
 
@@ -45,6 +48,24 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o localdns-linux-amd64 ./cmd/loc
 ./localdns status --data-dir ./data
 ./localdns server token --data-dir ./data     # join token for agents (keep it secret)
 ```
+
+Then run an agent against it, unprivileged, with its own state dir. On the
+same machine as the server the detected IP would be loopback (rejected), so
+pin a LAN-style IP with `-ip`:
+
+```
+cat > agent.conf <<EOF
+server     = "127.0.0.1:7053"
+join_token = "$(./localdns server token --data-dir ./data)"
+EOF
+chmod 600 agent.conf
+./localdns agent -config agent.conf -state-dir ./agent-state -ip 192.168.1.11 &
+./localdns status --state-dir ./agent-state --data-dir ./data   # agent + main node
+```
+
+On a real agent machine, put `server`, `join_token` (and optionally `name`) in
+`/etc/localdns/agent.conf`; the agent keeps its identity in `agent.json` (0600),
+the last map in `map.json` and its live status in `status.json` in its state dir.
 
 The data dir holds `state.json`, `tls.crt`/`tls.key`, `join.token` and
 `admin.token`. Admin commands read `admin.token` from it; from another machine
