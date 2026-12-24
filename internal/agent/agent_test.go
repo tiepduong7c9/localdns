@@ -319,10 +319,10 @@ func TestServerDownCacheAndResync(t *testing.T) {
 			t.Errorf("%s gone while the server is down", n)
 		}
 	}
-	fst, _ := ReadStatus(a.cfg.StateDir)
-	if fst.Connected || fst.UnreachableSince.IsZero() {
-		t.Errorf("status.json while down: %+v", fst)
-	}
+	waitFor(t, 2*time.Second, "status.json shows unreachable", func() bool {
+		fst, err := ReadStatus(a.cfg.StateDir)
+		return err == nil && !fst.Connected && !fst.UnreachableSince.IsZero()
+	})
 
 	// Same data dir and address: the agent reconnects with its node key.
 	ts2 := startServer(t, ts.dir, ts.addr)
