@@ -6,10 +6,11 @@ test-vm1`, `dscacheutil -q host -a name test-vm1.lan`, `ping test-vm1.lan` and
 the bare `ping test-vm1` all resolved. The scutil dynamic-store search domain
 works, so the `networksetup` fallback is not needed.
 
-Follow-up to re-test: **search order with Tailscale** (step 4). The first run
-showed a bare name that also exists in Tailscale (`tieps-macbook-air`)
-resolving through Tailscale's search domain first. The agent now puts `lan`
-first (`search_first = true`, the default).
+Known limitation (step 4): when a VPN such as Tailscale is the *primary*
+resolver, its search domain comes before `lan`, so a bare name that also exists
+in the VPN (e.g. `tieps-macbook-air`) resolves through the VPN. `name.lan`
+always works. This was re-tested with `search_first` (low `SearchOrder`), which
+cannot change it; `localdns status` shows it as a warning.
 
 About 10 minutes. It changes system DNS settings on this Mac while the agent
 runs; `sudo ./localdns uninstall --purge` (step 6) undoes all of it. A manual
@@ -61,7 +62,15 @@ os:  macos-resolver (mode auto) — applied, healthy
        ok   dynamic store: State:/Network/Service/localdns/DNS
        ok   routing: *.lan → 127.0.0.1:5335
        ok   search domain: lan (position 1 of N: lan, …)
-       ok   search order: lan is tried first, …
+       ok   search order: lan is searched first, …
+```
+
+With Tailscale (or another VPN that is the primary resolver) connected, the
+summary reads `applied, healthy (1 warning)` and the last two lines look like:
+
+```text
+       ok   search domain: lan (position 2 of 2: tailad2226.ts.net, lan)
+       warn search order: tailad2226.ts.net searched before lan (primary resolver's domains, …) — use name.lan
 ```
 
 Then:
@@ -82,7 +91,7 @@ Expected, in order:
 ```text
 test-vm1.lan.  10  IN  A  192.168.1.1
 nameserver 127.0.0.1 / port 5335 (after the "managed by localdns" line)
-search domain[0] : lan   (first), plus a resolver with "domain : lan" and "port : 5335"
+search domain[n] : lan, plus a resolver with "domain : lan" and "port : 5335"
 ip_address: 192.168.1.1
 ip_address: 192.168.1.1   (bare name, via the search domain)
 PING test-vm1.lan (192.168.1.1)
@@ -96,37 +105,33 @@ Notes:
 - A name added now (`./localdns names add plex 192.168.1.2 --data-dir .m4test`)
   resolves within a few seconds.
 
-## 4. Search order with Tailscale (re-test of finding 1)
+## 4. VPNs and bare names (Tailscale)
 
-If you tested an earlier build, rebuild and re-run the install from step 2.
-It keeps the existing config and adds `search_first = true`:
+Findings on this Mac (2026-12-24): Tailscale is the primary resolver, so
+`tailad2226.ts.net` is searched before `lan`. Bare names that exist only on the
+LAN (`test-vm1`) resolve through localdns; a bare name that also exists in
+Tailscale (this Mac's own name) resolves to the Tailscale address. The full
+`.lan` name always resolves through localdns. `search_first` (dynamic-store
+`SearchOrder : 1000`) only orders `lan` among non-primary entries and cannot
+change this; localdns does not try to become the primary resolver.
 
-```sh
-go build -o localdns ./cmd/localdns
-sudo ./localdns install --server 127.0.0.1:7053 --join-token "$TOKEN" --ip "$MYIP"
-```
-
-With Tailscale connected, check that `lan` is now the first search domain and
-that this Mac's own bare name (the `name:` line of `localdns status`, without
-`.lan`; here `tieps-macbook-air`) resolves to its LAN IP, not its 100.x
-Tailscale IP:
+To see it, with Tailscale connected (use your own machine name from the `name:`
+line of `localdns status`):
 
 ```sh
 localdns status
 scutil --dns | grep 'search domain'
-printf 'show State:/Network/Service/localdns/DNS\n' | scutil
 ping -c 1 tieps-macbook-air
+ping -c 1 tieps-macbook-air.lan
 ```
 
-Expected: the `search order` check is ok; `search domain[0] : lan` comes before
-the `….ts.net` domain; the dynamic-store entry shows `SearchOrder : 1000`; ping
-prints `PING tieps-macbook-air.lan (<LAN IP>)`.
+Expected: `applied, healthy (1 warning)` with a `warn search order` line;
+`search domain[0] : tailad2226.ts.net` before `lan`; the bare ping resolves to
+`tieps-macbook-air.tailad2226.ts.net (100.x)`, the `.lan` ping to the LAN IP.
 
-If `search order` shows FAIL, please send the output of `scutil --dns | head -40`.
-Workaround until then: use the full name (`tieps-macbook-air.lan`), which never
-depends on search order. Setting `search_first = false` in
-`/etc/localdns/agent.conf` (then `sudo ./localdns install …` again) restores the
-earlier behaviour, where `lan` comes last.
+Workarounds: use `name.lan`; or add `lan` as a search domain in the Tailscale
+admin console (DNS settings), so it comes from the primary resolver too; or
+avoid identical machine names on the LAN and in the tailnet.
 
 ## 5. Optional: crash recovery
 
@@ -162,8 +167,9 @@ sudo launchctl print system/localdns.agent 2>&1 | head -1
 ping -c 1 test-vm1.lan
 ```
 
-Expected: `No such file or directory`, `No such key`, `Could not find service …`,
-and `cannot resolve test-vm1.lan`.
+Expected: `No such file or directory`, `No such key`, then for the missing
+service either `Could not find service …` or (as on this Mac) `Bad request.` —
+both mean it is gone — and `cannot resolve test-vm1.lan`.
 
 Then stop the test server (Ctrl-C in terminal 1) and remove its data:
 

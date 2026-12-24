@@ -430,16 +430,22 @@ the supplemental `SearchDomains` into the global search list (check with
 lan` appears in the default resolver and bare names resolve. The networksetup
 fallback is not needed and not built.
 
-**Search order.** configd builds the default search list from the primary
-service's domains plus the supplemental resolvers' domains, sorted by their
-`SearchOrder` (default 200000); a supplemental domain whose order is lower than
-the default resolver's (200000) goes *in front*, otherwise it is appended. VPN
-clients such as Tailscale register with orders around 100000, so without an
-order our `lan` came after `….ts.net` and a bare name that exists in both (the
-Mac's own name) resolved through Tailscale (found in the user's test). The
-agent therefore sets `SearchOrder = 1000` on its entry (`search_first = true`,
-default; `false` omits the key). This only changes ordering: the entry's
-resolver matches nothing but `lan`.
+**Search order (limitation).** configd builds the default search list from the
+*primary* resolver's domains, then appends the supplemental resolvers' search
+domains ordered by their `SearchOrder`. On the user's Mac Tailscale is the
+primary resolver (`State:/Network/Global/DNS` = `SearchDomains [tailad2226.ts.net,
+lan]`, `SearchOrder 101400`), so `….ts.net` is searched before `lan`, and a bare
+name that exists in both (the Mac's own name) resolves through Tailscale. Our
+`SearchOrder = 1000` (`search_first = true`, default; `false` omits the key) was
+re-tested and does **not** change that: it only orders us among *supplemental*
+entries (e.g. a VPN that is not primary), which is still worth having and
+harmless (the entry's resolver matches nothing but `lan`). Becoming the primary
+resolver ourselves would be too invasive, so we don't. Consequence: with a VPN
+that is the primary resolver, a bare name resolves through localdns only if it
+does not also exist in the VPN's domain; `name.lan` always works. User-side
+options: add `lan` as a search domain in the VPN's DNS settings (Tailscale admin
+console → DNS), or avoid identical machine names. `status` shows this as a
+`warn search order` line; the integration stays healthy.
 
 **Testing caveat**: `dig` and `nslookup` read `/etc/resolv.conf` directly and
 **bypass** `/etc/resolver/*` and the dynamic store. Use instead:
@@ -558,9 +564,9 @@ A managed block in the hosts file, rewritten on every map change:
   - macOS: resolver file content; dynamic-store key values (`scutil` "show");
     `scutil --dns` has a resolver with `domain : <suffix>` and `search domain[n] :
     <suffix>` (the bare-name check; the detail shows the position in the
-    default resolver's search list); with `search_first`, a `search order` check
-    that the suffix is `search domain[0]` (fails, naming the winner, if another
-    tool uses an even lower order).
+    default resolver's search list); with `search_first`, a `search order` check:
+    ok if the suffix is `search domain[0]`, otherwise a **warning** (check
+    `warn: true`, does not affect `healthy`) naming the domains searched first.
   - resolved: drop-in content; `resolvectl dns` / `resolvectl domain` list our
     server / suffix under `Global:`. If not (resolved restarted, or crash between
     write and reload) resolved is reloaded once (at most every 10 min).
@@ -645,7 +651,7 @@ mode        = "auto"        # auto | resolver | hosts | off  (§9.7; off = no sy
 listen      = ""            # DNS responder, loopback IP:port; empty = platform default (§8)
 heartbeat   = ""            # empty = server's interval (30s); may only be shorter
 keep_hosts_on_stop = false   # true = leave the hosts block in place on a clean stop
-search_first = true          # macOS: search lan before other domains (e.g. a VPN's); §9.1
+search_first = true          # macOS: low SearchOrder, lan before other supplemental domains (not before a primary VPN); §9.1
 state_dir   = ""            # empty = platform default (below); env LOCALDNS_STATE_DIR
 ip          = ""            # fixed LAN IPv4 to register; empty = auto-detect (§6.1)
 ```
@@ -802,7 +808,7 @@ Never touches this Mac's live DNS/network config; no sudo in tests.
 | **M1** ✅ | Server: registry, state file, name rules, HTTPS API, tokens, admin CLI (`names`, `nodes`, `status`, `server token`), Dockerfile + compose | Unit + loopback API tests pass |
 | **M2** ✅ | Agent: register, heartbeat, IP watch, long-poll sync, disk cache, `status` | Multi-agent loopback test: rename/IP change visible in < 2 s; server-down test |
 | **M3** ✅ | DNS responder on loopback; `localdns resolve`; DNS status in `status` (hosts-file writer moved to M4 with the rest of the OS integration) | DNS unit + fuzz + loopback integration tests pass |
-| **M4** ✅ | OS integration macOS (resolver file + scutil) and Linux (resolved drop-in, hosts); hosts-file mode writer (table tests, temp root); install/uninstall; launchd/systemd units. resolv.conf mode deferred | Unit/loopback tests + Linux hosts-mode container e2e pass; macOS verified by the user 2026-12-24 (search-order fix pending re-test) |
+| **M4** ✅ | OS integration macOS (resolver file + scutil) and Linux (resolved drop-in, hosts); hosts-file mode writer (table tests, temp root); install/uninstall; launchd/systemd units. resolv.conf mode deferred | Unit/loopback tests + Linux hosts-mode container e2e pass; macOS verified by the user 2026-12-24 (bare names behind a primary-resolver VPN: documented limitation, §9.1) |
 | **M5** | Discovery (broadcast), remembered server, rediscovery | Loopback + sandbox tests; Synology test with host networking |
 | Later | Windows (NRPT + service), AAAA/IPv6, web UI, encryption/tunnel phase, packaging (Homebrew tap, .deb, Synology SPK) | — |
 
@@ -865,8 +871,10 @@ Implementation choices made in M4:
   `SearchDomains`), as recommended — verified on the user's Mac 2026-12-24, so
   the `networksetup` fallback is dropped.
 - `search_first = true` (default): `SearchOrder = 1000` on the dynamic-store
-  entry puts `lan` before VPN search domains (Tailscale finding, §9.1); status
-  has a `search order` check. Workaround if another tool still wins: use `name.lan`.
+  entry orders `lan` before other *supplemental* search domains. Re-test on the
+  user's Mac showed it cannot beat a primary resolver (Tailscale); we accept
+  that rather than become the primary resolver. The `search order` check is a
+  warning, not a failure; `name.lan` always works (§9.1).
 - Linux `mode = resolver` without systemd-resolved is an error; the opt-in
   resolv.conf editing of §9.3 is deferred (hosts mode covers those systems).
 - New mode `off`; unprivileged `auto` runs change nothing (with a warning).

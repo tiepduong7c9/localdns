@@ -86,10 +86,16 @@ so a crashed agent's leftovers are cleaned up on the next start, by
 mode the block is removed on a clean stop and kept after a crash
 (`keep_hosts_on_stop = true` keeps it on stop too). `mode = off` changes nothing.
 
-On macOS `lan` is put first in the search list (`search_first = true`, the
-default), so a bare name that also exists under another search domain (for
-example Tailscale's `….ts.net`) resolves to the LAN name. The full name
-(`name.lan`) never depends on search order.
+**VPNs and bare names (macOS).** The full name (`name.lan`) always works. A
+bare name is looked up through the search list, and the domains of the
+*primary* resolver come first. If a VPN such as Tailscale is the primary
+resolver, its domain (`….ts.net`) is searched before `lan`, so a bare name that
+exists in both (typically the same machine name) resolves through the VPN.
+localdns does not try to take over the primary resolver; `localdns status`
+shows a `warn search order` line in this case. Workarounds: use `name.lan`, add
+`lan` as a search domain in the VPN's DNS settings (Tailscale admin console →
+DNS), or avoid identical machine names. (`search_first = true`, the default,
+still puts `lan` before other non-primary search domains.)
 
 ## Run the main node locally (try it out)
 
