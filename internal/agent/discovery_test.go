@@ -233,3 +233,24 @@ func TestRememberedNeedsSameFingerprint(t *testing.T) {
 		t.Errorf("calls %d source %q", l.n(), a.Status().ServerSource)
 	}
 }
+
+// A restart with an up-to-date cache gets only 304s from the server; that
+// still counts as a sync (status must not claim "serving the cache" forever).
+func TestNotModifiedCountsAsSync(t *testing.T) {
+	ts := startServer(t, "", "")
+	dir := t.TempDir()
+	a := newAgent(t, ts, dir, "alpha", "192.168.1.11").start(t)
+	waitFor(t, 5*time.Second, "map cached", func() bool { return a.Status().MapVersion > 0 && !a.Status().FromCache })
+	time.Sleep(200 * time.Millisecond) // let the map with alpha online settle
+	a.stop()
+
+	b := newAgent(t, ts, dir, "alpha", "192.168.1.11", func(o *Options) { o.MapWait = time.Second })
+	if !b.Status().FromCache {
+		t.Fatal("expected the cache to be loaded")
+	}
+	b.start(t)
+	waitFor(t, 5*time.Second, "confirmed by the server", func() bool {
+		st := b.Status()
+		return st.Connected && !st.FromCache && !st.LastSync.IsZero()
+	})
+}

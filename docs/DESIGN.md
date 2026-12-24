@@ -340,7 +340,7 @@ type 2 = reply  {"nonce":"…","api":"192.168.1.10:7053","fp":"<cert fp>",
   server's hostname, ≤ 64 chars) is for display only.
 - **No amplification**: queries are padded with `pad` to exactly 512 bytes, and
   the responder never sends a reply larger than the query it answers (an
-  unpadded query gets no answer). Largest realistic reply ≈ 330 bytes.
+  unpadded query gets no answer). Replies are typically ~200 bytes, well under 512.
 - **Responder** (server): `udp4` on `discovery` (default `:7054` = 0.0.0.0, so
   limited and directed broadcasts arrive; `discovery = ""` disables it; a bind
   failure is a startup error that names the setting). Drops silently: packets
@@ -1015,3 +1015,7 @@ Implementation choices made in M5:
 - New agent key `discovery_port`; `advertise` accepts `IP` or `IP:port`;
   `install` without `--server` runs one discovery round as its check.
 - `localdns discover` added for troubleshooting.
+- A `304` from the map long-poll now counts as a sync (`last_sync`, clears
+  "serving the on-disk cache"): after a restart or a server switch with a
+  current cache the server never sends a `200`, and status used to say
+  "never synced" indefinitely.

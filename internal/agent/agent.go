@@ -737,7 +737,22 @@ func (a *Agent) mapLoop(ctx context.Context) {
 		a.ok()
 		if m != nil {
 			a.applyMap(m)
+		} else {
+			a.confirmMap()
 		}
+	}
+}
+
+// confirmMap records a 304: the server confirmed that the map held (maybe
+// loaded from the cache) is current, so it counts as a sync.
+func (a *Agent) confirmMap() {
+	a.mu.Lock()
+	first := a.status.FromCache || a.status.LastSync.IsZero()
+	a.status.LastSync = time.Now()
+	a.status.FromCache = false
+	a.mu.Unlock()
+	if first {
+		a.writeStatus()
 	}
 }
 
