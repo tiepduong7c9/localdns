@@ -20,12 +20,14 @@ import (
 
 	"github.com/tiepduong7c9/localdns/internal/api"
 	"github.com/tiepduong7c9/localdns/internal/client"
+	"github.com/tiepduong7c9/localdns/internal/discovery"
 	"github.com/tiepduong7c9/localdns/internal/sysdns"
 	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
-// Locator finds the main node's API address ("host:port"). M2 has only
-// StaticLocator (the configured `server`); discovery (M5) plugs in here.
+// Locator finds the main node's API address ("host:port"): StaticLocator
+// for a configured `server`, discovery.Locator (UDP broadcast, verified over
+// pinned TLS) when `server` is empty (M5).
 type Locator interface {
 	Locate(ctx context.Context) (string, error)
 }
@@ -70,7 +72,11 @@ type Options struct {
 	Version string
 	Log     *slog.Logger
 
-	Locator  Locator                // default StaticLocator(Config.Server)
+	// Locator finds the server. Default: StaticLocator(Config.Server), or
+	// with an empty Server a discovery.Locator (broadcast on Config.DiscoveryPort).
+	// With an empty Server the agent is in discovery mode (remembers the
+	// address, rediscovers when it stops answering), whatever Locator is.
+	Locator  Locator
 	IPSource IPSource               // default FixedIPSource(Config.IP) or DialIPSource
 	Hostname func() (string, error) // default os.Hostname
 
@@ -89,6 +95,13 @@ type Options struct {
 	MinBackoff      time.Duration // default 1s
 	MaxBackoff      time.Duration // default 30s
 	RequestTimeout  time.Duration // register/heartbeat, default 15s
+
+	// Discovery mode (no `server`, DESIGN.md §7): rediscover once the server
+	// has been unreachable for RediscoverAfter AND RediscoverFailures
+	// requests in a row failed; rounds back off MinBackoff → DiscoveryMaxBackoff.
+	RediscoverAfter     time.Duration // default 2m
+	RediscoverFailures  int           // default 4
+	DiscoveryMaxBackoff time.Duration // default 60s
 }
 
 func (o *Options) setDefaults() {
@@ -97,9 +110,6 @@ func (o *Options) setDefaults() {
 	}
 	if o.Version == "" {
 		o.Version = "dev"
-	}
-	if o.Locator == nil {
-		o.Locator = StaticLocator(withDefaultPort(o.Config.Server))
 	}
 	if o.IPSource == nil {
 		if ip, err := netip.ParseAddr(o.Config.IP); err == nil {
@@ -122,6 +132,11 @@ func (o *Options) setDefaults() {
 	def(&o.MinBackoff, time.Second)
 	def(&o.MaxBackoff, 30*time.Second)
 	def(&o.RequestTimeout, 15*time.Second)
+	def(&o.RediscoverAfter, 2*time.Minute)
+	def(&o.DiscoveryMaxBackoff, 60*time.Second)
+	if o.RediscoverFailures <= 0 {
+		o.RediscoverFailures = 4
+	}
 }
 
 const defaultHeartbeat = 30 * time.Second
@@ -140,9 +155,14 @@ type Agent struct {
 
 	kick chan struct{} // wakes the control loop (buffered 1)
 
+	discover bool   // no configured server: discovery mode
+	fpText   string // token.FormatFingerprint(fp), stored with the remembered address
+
 	mu         sync.Mutex
 	st         persisted
 	server     string         // current server address
+	srvChanged chan struct{}  // closed (and replaced) when the server address changes
+	failures   int            // consecutive requests that did not reach the server
 	base       *client.Client // pinned client, join token
 	node       *client.Client // node-key client; nil while unregistered
 	ready      chan struct{}  // closed while node != nil
@@ -185,6 +205,9 @@ func New(opts Options) (*Agent, error) {
 		statusPath: filepath.Join(cfg.StateDir, StatusFile),
 		kick:       make(chan struct{}, 1),
 		ready:      make(chan struct{}),
+		srvChanged: make(chan struct{}),
+		discover:   cfg.Server == "",
+		fpText:     token.FormatFingerprint(jt.Fingerprint),
 		hbInterval: a0(cfg.Heartbeat, defaultHeartbeat),
 	}
 	// Nothing is created on disk until everything that can fail has been
@@ -200,6 +223,17 @@ func New(opts Options) (*Agent, error) {
 	}
 	a.st = st
 	a.status = Status{Version: opts.Version, StateDir: cfg.StateDir, NodeID: st.NodeID}
+	if a.opts.Locator == nil {
+		if a.discover {
+			a.opts.Locator = &discovery.Locator{FP: jt.Fingerprint, Log: a.log,
+				Prober: discovery.Prober{Port: uint16(cfg.DiscoveryPort), Log: a.log}}
+		} else {
+			a.opts.Locator = StaticLocator(withDefaultPort(cfg.Server))
+		}
+	}
+	if a.discover {
+		a.status.Discovery = &DiscoveryStatus{State: DiscIdle, Port: cfg.DiscoveryPort}
+	}
 
 	m, dropped, err := loadCache(a.cachePath)
 	switch {
@@ -323,13 +357,14 @@ func (a *Agent) Run(ctx context.Context) error {
 		}()
 	}
 
-	addr, err := a.locate(ctx)
+	addr, source, err := a.initialServer(ctx)
 	if err != nil {
 		return nil // ctx cancelled
 	}
 	a.mu.Lock()
 	a.server = addr
 	a.status.Server = addr
+	a.status.ServerSource = source
 	a.base = client.New(addr, a.fp, a.cfg.JoinToken)
 	// Reuse the stored node key unless the requested name changed (then
 	// register again so the server renames the node).
@@ -338,18 +373,18 @@ func (a *Agent) Run(ctx context.Context) error {
 		close(a.ready)
 	}
 	a.mu.Unlock()
-	a.log.Info("localdns agent starting", "server", addr, "node_id", a.st.NodeID, "state_dir", a.cfg.StateDir, "version", a.opts.Version)
+	a.log.Info("localdns agent starting", "server", addr, "found", source, "node_id", a.st.NodeID, "state_dir", a.cfg.StateDir, "version", a.opts.Version)
 
 	a.checkIP(ctx)
 	a.writeStatus()
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		a.mapLoop(ctx)
-	}()
+	var wg sync.WaitGroup
+	wg.Go(func() { a.mapLoop(ctx) })
+	if a.discover {
+		wg.Go(func() { a.rediscoverLoop(ctx) })
+	}
 	a.controlLoop(ctx)
-	<-done
+	wg.Wait()
 	return nil
 }
 
@@ -411,18 +446,194 @@ func desired(s *Snapshot) sysdns.Desired {
 	return d
 }
 
+// initialServer picks the server address at start: the configured one;
+// in discovery mode the remembered one (saved with the join token's
+// fingerprint), else the result of discovery rounds (retried with backoff).
+func (a *Agent) initialServer(ctx context.Context) (addr, source string, err error) {
+	if !a.discover {
+		addr, err = a.locate(ctx, a.newBackoff())
+		return addr, SourceConfigured, err
+	}
+	a.mu.Lock()
+	remembered := ""
+	if a.st.Server != "" && a.st.ServerFP == a.fpText {
+		remembered = a.st.Server
+	}
+	a.mu.Unlock()
+	if remembered != "" {
+		// Used without probing: discovery runs again only if it stops
+		// answering for a while (rediscoverLoop).
+		a.log.Info("using the remembered main node address", "server", remembered)
+		a.setDiscovery(func(d *DiscoveryStatus) { d.State = DiscRemembered })
+		return remembered, SourceRemembered, nil
+	}
+	a.log.Info("no server configured; looking for the main node by broadcast", "port", a.cfg.DiscoveryPort)
+	addr, err = a.locate(ctx, &backoff{min: a.opts.MinBackoff, max: a.opts.DiscoveryMaxBackoff})
+	if err != nil {
+		return "", "", err
+	}
+	a.remember(addr)
+	return addr, SourceDiscovered, nil
+}
+
 // locate asks the Locator for the server address, retrying with backoff.
-func (a *Agent) locate(ctx context.Context) (string, error) {
-	bo := a.newBackoff()
+func (a *Agent) locate(ctx context.Context, bo *backoff) (string, error) {
 	for {
-		addr, err := a.opts.Locator.Locate(ctx)
-		if err == nil && addr != "" {
-			return withDefaultPort(addr), nil
+		addr, err := a.locateOnce(ctx)
+		if err == nil {
+			return addr, nil
 		}
-		a.log.Warn("cannot locate the main node", "err", err)
-		if !sleepCtx(ctx, bo.next()) {
+		wait := bo.next()
+		a.log.Warn("cannot locate the main node", "err", err, "retry_in", wait.Round(time.Second))
+		a.setDiscovery(func(d *DiscoveryStatus) { d.NextRound = time.Now().Add(wait) })
+		a.writeStatus()
+		if !sleepCtx(ctx, wait) {
 			return "", ctx.Err()
 		}
+	}
+}
+
+// locateOnce runs the Locator once and records the round in the status.
+func (a *Agent) locateOnce(ctx context.Context) (string, error) {
+	a.setDiscovery(func(d *DiscoveryStatus) {
+		if d.State != DiscRediscovering {
+			d.State = DiscSearching
+		}
+		d.NextRound = time.Time{}
+	})
+	if a.discover {
+		a.writeStatus()
+	}
+	addr, err := a.opts.Locator.Locate(ctx)
+	if err == nil && addr == "" {
+		err = errors.New("locator returned no address")
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	now := time.Now()
+	a.setDiscovery(func(d *DiscoveryStatus) {
+		d.Rounds++
+		d.LastRound = now
+		if err != nil {
+			d.State, d.LastError = DiscFailed, err.Error()
+			return
+		}
+		d.State, d.LastError, d.LastFound, d.Found = DiscFound, "", now, withDefaultPort(addr)
+	})
+	if err != nil {
+		return "", err
+	}
+	return withDefaultPort(addr), nil
+}
+
+// setDiscovery updates the discovery status (no-op outside discovery mode).
+func (a *Agent) setDiscovery(f func(*DiscoveryStatus)) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.status.Discovery != nil {
+		f(a.status.Discovery)
+	}
+}
+
+// remember saves a discovered address in agent.json, with the fingerprint
+// it was verified against.
+func (a *Agent) remember(addr string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.st.Server == addr && a.st.ServerFP == a.fpText {
+		return
+	}
+	a.st.Server, a.st.ServerFP = addr, a.fpText
+	a.saveStateLocked()
+}
+
+// rediscoverLoop (discovery mode) watches reachability. Once the server has
+// been unreachable for RediscoverAfter with at least RediscoverFailures
+// failed requests in a row, it runs discovery rounds (backing off up to
+// DiscoveryMaxBackoff) until the server answers again or a server with the
+// pinned certificate is found at another address; then it switches to it.
+func (a *Agent) rediscoverLoop(ctx context.Context) {
+	bo := &backoff{min: a.opts.MinBackoff, max: a.opts.DiscoveryMaxBackoff}
+	var next time.Time
+	for {
+		if !sleepCtx(ctx, a.opts.IPCheckInterval) {
+			return
+		}
+		a.mu.Lock()
+		since, fails, cur := a.status.UnreachableSince, a.failures, a.server
+		a.mu.Unlock()
+		if since.IsZero() || time.Since(since) < a.opts.RediscoverAfter || fails < a.opts.RediscoverFailures {
+			bo.reset()
+			next = time.Time{}
+			if since.IsZero() {
+				a.setDiscovery(func(d *DiscoveryStatus) {
+					if d.State == DiscRediscovering || d.State == DiscFailed {
+						d.State, d.NextRound = DiscIdle, time.Time{} // answering again
+					}
+				})
+			}
+			continue
+		}
+		if time.Now().Before(next) {
+			continue
+		}
+		a.log.Warn("main node unreachable; looking for it by broadcast", "server", cur,
+			"unreachable_for", time.Since(since).Round(time.Second), "failed_requests", fails)
+		a.setDiscovery(func(d *DiscoveryStatus) { d.State = DiscRediscovering })
+		addr, err := a.locateOnce(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		wait := bo.next()
+		if err != nil {
+			a.log.Warn("rediscovery failed", "err", err, "retry_in", wait.Round(time.Second))
+			a.setDiscovery(func(d *DiscoveryStatus) { d.State, d.NextRound = DiscRediscovering, time.Now().Add(wait) })
+			next = time.Now().Add(wait)
+			a.writeStatus()
+			continue
+		}
+		if addr == cur {
+			// Verified over TLS just now, so it answers again; the next request
+			// clears the unreachable state.
+			a.log.Info("rediscovery found the same address; it answers again", "server", addr)
+			next = time.Now().Add(wait)
+			a.kickControl()
+			a.writeStatus()
+			continue
+		}
+		a.switchServer(addr)
+		bo.reset()
+		next = time.Time{}
+	}
+}
+
+// switchServer moves to a newly discovered address (same certificate, so
+// the same main node: the node key stays valid).
+func (a *Agent) switchServer(addr string) {
+	a.mu.Lock()
+	old := a.server
+	a.server = addr
+	a.status.Server = addr
+	a.status.ServerSource = SourceDiscovered
+	a.base = client.New(addr, a.fp, a.cfg.JoinToken)
+	if a.node != nil {
+		a.node = a.base.WithToken(a.st.NodeKey)
+	}
+	a.failures = 0
+	close(a.srvChanged) // aborts the pending long-poll to the old address
+	a.srvChanged = make(chan struct{})
+	a.mu.Unlock()
+	a.remember(addr)
+	a.log.Info("switched to the rediscovered main node", "old", old, "new", addr)
+	a.kickControl()
+	a.writeStatus()
+}
+
+func (a *Agent) kickControl() {
+	select {
+	case a.kick <- struct{}{}:
+	default:
 	}
 }
 
@@ -488,12 +699,29 @@ func (a *Agent) mapLoop(ctx context.Context) {
 		if node == nil {
 			return
 		}
+		a.mu.Lock()
+		changed := a.srvChanged
+		a.mu.Unlock()
 		epoch, ver := a.table.ServerVersion()
 		cctx, cancel := context.WithTimeout(ctx, a.opts.MapWait+20*time.Second)
+		reqDone := make(chan struct{})
+		go func() {
+			select {
+			case <-changed:
+				cancel()
+			case <-reqDone:
+			}
+		}()
 		m, err := node.Map(cctx, epoch, ver, a.opts.MapWait)
+		close(reqDone)
 		cancel()
 		if ctx.Err() != nil {
 			return
+		}
+		select {
+		case <-changed:
+			continue // server switched mid-request: ask the new one
+		default:
 		}
 		if err != nil {
 			if isUnknownNode(err) {
@@ -548,10 +776,7 @@ func (a *Agent) dropNode(c *client.Client) {
 		a.saveStateLocked()
 	}
 	a.mu.Unlock()
-	select {
-	case a.kick <- struct{}{}:
-	default:
-	}
+	a.kickControl()
 }
 
 func isUnknownNode(err error) bool {
@@ -629,7 +854,7 @@ func (a *Agent) register(ctx context.Context) error {
 		return err
 	}
 	a.mu.Lock()
-	a.st.NodeKey, a.st.Server, a.st.RequestedName = res.NodeKey, server, a.cfg.Name
+	a.st.NodeKey, a.st.Server, a.st.ServerFP, a.st.RequestedName = res.NodeKey, server, a.fpText, a.cfg.Name
 	a.st.Name, a.st.Preferred = res.Name, res.Preferred
 	a.saveStateLocked()
 	a.nameWarn = res.Warning
@@ -750,6 +975,7 @@ func (a *Agent) ok() {
 	a.status.LastContact = time.Now()
 	a.status.UnreachableSince = time.Time{}
 	a.status.LastError = ""
+	a.failures = 0
 	a.mu.Unlock()
 	if !was {
 		a.log.Info("connected to the main node")
@@ -768,8 +994,12 @@ func (a *Agent) fail(op string, err error) {
 	if reachable {
 		a.status.LastContact = time.Now()
 		a.status.UnreachableSince = time.Time{}
-	} else if a.status.UnreachableSince.IsZero() {
-		a.status.UnreachableSince = time.Now()
+		a.failures = 0
+	} else {
+		a.failures++
+		if a.status.UnreachableSince.IsZero() {
+			a.status.UnreachableSince = time.Now()
+		}
 	}
 	a.status.Connected = reachable
 	a.status.LastError = msg
@@ -788,6 +1018,10 @@ func (a *Agent) Status() Status {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	st := a.status
+	if st.Discovery != nil {
+		d := *st.Discovery
+		st.Discovery = &d
+	}
 	st.Updated = time.Now()
 	st.StatusIntervalS = int(a.statusInterval() / time.Second)
 	st.Registered = a.node != nil

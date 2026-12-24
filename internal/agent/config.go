@@ -13,6 +13,7 @@ import (
 
 	"github.com/tiepduong7c9/localdns/internal/api"
 	"github.com/tiepduong7c9/localdns/internal/config"
+	"github.com/tiepduong7c9/localdns/internal/discovery"
 	"github.com/tiepduong7c9/localdns/internal/names"
 	"github.com/tiepduong7c9/localdns/internal/sysdns"
 	"github.com/tiepduong7c9/localdns/internal/token"
@@ -31,7 +32,7 @@ const (
 
 // Config is the agent configuration (agent.conf).
 type Config struct {
-	Server          string        // main node "host[:port]"; empty = discovery (M5, not available yet)
+	Server          string        // main node "host[:port]"; empty = find it by broadcast (discovery, M5)
 	JoinToken       string        // ldj1-… (required; pins the server certificate)
 	Name            string        // requested name; empty = normalised hostname
 	Suffix          string        // expected suffix; the server's value wins
@@ -42,6 +43,7 @@ type Config struct {
 	SearchFirst     bool          // macOS: put the suffix first in the search list (default true)
 	StateDir        string        // agent.json, map.json, status.json
 	IP              string        // fixed LAN IPv4 to register; empty = auto-detect
+	DiscoveryPort   int           // main node's discovery port (UDP), default 7054; used only without Server
 }
 
 // DefaultStateDir is the platform's agent state dir. LOCALDNS_STATE_DIR
@@ -58,7 +60,7 @@ func DefaultStateDir() string {
 
 // DefaultConfig returns the built-in defaults.
 func DefaultConfig() Config {
-	return Config{Suffix: "lan", Mode: ModeAuto, StateDir: DefaultStateDir(), SearchFirst: true}
+	return Config{Suffix: "lan", Mode: ModeAuto, StateDir: DefaultStateDir(), SearchFirst: true, DiscoveryPort: discovery.DefaultPort}
 }
 
 // LoadConfigFile applies an agent.conf file on top of c. Unknown keys are an error.
@@ -79,6 +81,7 @@ func LoadConfigFile(path string, c *Config) error {
 	b.Bool("search_first", &c.SearchFirst)
 	b.String("state_dir", &c.StateDir)
 	b.String("ip", &c.IP)
+	b.Int("discovery_port", &c.DiscoveryPort)
 	if err := b.Err(); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}
@@ -91,6 +94,9 @@ func FormatConfig(c Config) string {
 	var b strings.Builder
 	b.WriteString("# localdns agent configuration (written by `localdns install`; keep it 0600: it holds the join token)\n")
 	kv := func(k, v string) { fmt.Fprintf(&b, "%-18s = %s\n", k, strconv.Quote(v)) }
+	if c.Server == "" {
+		b.WriteString("# server is empty: the agent finds the main node by UDP broadcast and remembers it\n")
+	}
 	kv("server", c.Server)
 	kv("join_token", c.JoinToken)
 	kv("suffix", c.Suffix)
@@ -110,13 +116,17 @@ func FormatConfig(c Config) string {
 	if c.StateDir != "" && c.StateDir != DefaultStateDir() {
 		kv("state_dir", c.StateDir)
 	}
+	if c.DiscoveryPort != 0 && c.DiscoveryPort != discovery.DefaultPort {
+		fmt.Fprintf(&b, "%-18s = %d\n", "discovery_port", c.DiscoveryPort)
+	}
 	fmt.Fprintf(&b, "%-18s = %t\n", "keep_hosts_on_stop", c.KeepHostsOnStop)
 	fmt.Fprintf(&b, "%-18s = %t\n", "search_first", c.SearchFirst)
 	return b.String()
 }
 
-// ErrNoServer is returned while discovery (M5) does not exist yet.
-var ErrNoServer = errors.New("server is not set (automatic discovery arrives in M5); set server = \"<main-node-ip>:7053\"")
+// ErrNoServer is returned when no main node address is known: server is
+// not set and the agent has not discovered one yet.
+var ErrNoServer = errors.New("main node address unknown: server is not set and none was discovered yet (set server = \"<main-node-ip>:7053\" or let the agent run discovery first)")
 
 // Validate checks the config.
 func (c *Config) Validate() error {
@@ -126,8 +136,8 @@ func (c *Config) Validate() error {
 	if _, err := token.Parse(c.JoinToken, token.Join); err != nil {
 		return fmt.Errorf("join_token: %w", err)
 	}
-	if c.Server == "" {
-		return ErrNoServer
+	if c.DiscoveryPort < 1 || c.DiscoveryPort > 65535 {
+		return fmt.Errorf("discovery_port: %d is not a port number", c.DiscoveryPort)
 	}
 	if err := names.ValidSuffix(c.Suffix); err != nil {
 		return fmt.Errorf("suffix: %w", err)

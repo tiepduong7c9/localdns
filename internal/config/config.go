@@ -134,6 +134,18 @@ func (b *Binder) Bool(k string, dst *bool) {
 	}
 }
 
+// Int sets *dst if k is present.
+func (b *Binder) Int(k string, dst *int) {
+	if s, ok := b.get(k); ok {
+		x, err := strconv.Atoi(s)
+		if err != nil {
+			b.fail(k, err)
+			return
+		}
+		*dst = x
+	}
+}
+
 // Duration sets *dst if k is present.
 func (b *Binder) Duration(k string, dst *time.Duration) {
 	if s, ok := b.get(k); ok {

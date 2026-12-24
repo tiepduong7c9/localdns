@@ -28,7 +28,8 @@ type persisted struct {
 	Format        int    `json:"format"`
 	NodeID        string `json:"node_id"`
 	NodeKey       string `json:"node_key,omitempty"`
-	Server        string `json:"server,omitempty"`         // server used at registration (M5: remembered discovery result)
+	Server        string `json:"server,omitempty"`         // last server address used (registration or discovery)
+	ServerFP      string `json:"server_fp,omitempty"`      // fingerprint Server was verified against; discovery reuses Server only if it matches the join token
 	RequestedName string `json:"requested_name,omitempty"` // `name` from the config at registration
 	Name          string `json:"name,omitempty"`           // assigned name
 	Preferred     string `json:"preferred,omitempty"`
@@ -115,7 +116,8 @@ type Status struct {
 	StateDir        string    `json:"state_dir"`
 
 	Server           string    `json:"server"`
-	Connected        bool      `json:"connected"` // last request reached the server
+	ServerSource     string    `json:"server_source,omitempty"` // configured | discovered | remembered
+	Connected        bool      `json:"connected"`               // last request reached the server
 	LastContact      time.Time `json:"last_contact,omitzero"`
 	UnreachableSince time.Time `json:"unreachable_since,omitzero"`
 	LastError        string    `json:"last_error,omitempty"`
@@ -134,10 +136,41 @@ type Status struct {
 	LastSync   time.Time `json:"last_sync,omitzero"` // last map received from the server
 	FromCache  bool      `json:"from_cache"`         // serving the on-disk cache; no map from the server yet in this run
 
+	Discovery *DiscoveryStatus `json:"discovery,omitempty"` // nil when server is configured (discovery off)
+
 	DNS *DNSStatus     `json:"dns,omitempty"` // local DNS responder; nil if the agent runs without one
 	OS  *sysdns.Status `json:"os,omitempty"`  // OS integration (M4); nil if the agent makes no system changes
 
 	Warnings []string `json:"warnings,omitempty"`
+}
+
+// How the agent got its server address (Status.ServerSource).
+const (
+	SourceConfigured = "configured" // `server` in agent.conf / -server
+	SourceDiscovered = "discovered" // found by broadcast in this run
+	SourceRemembered = "remembered" // found by broadcast earlier, saved in agent.json
+)
+
+// Discovery states (DiscoveryStatus.State).
+const (
+	DiscIdle          = "idle"
+	DiscSearching     = "searching"     // first search, no address yet
+	DiscFound         = "found"         // the last round found a verified server
+	DiscRemembered    = "remembered"    // using the saved address; no round needed
+	DiscFailed        = "failed"        // the last round found nothing usable
+	DiscRediscovering = "rediscovering" // the server stopped answering; searching again
+)
+
+// DiscoveryStatus describes discovery (DESIGN.md §7) when no server is configured.
+type DiscoveryStatus struct {
+	State     string    `json:"state"`
+	Port      int       `json:"port"`   // UDP port queried
+	Rounds    int       `json:"rounds"` // rounds run in this agent run
+	LastRound time.Time `json:"last_round,omitzero"`
+	LastFound time.Time `json:"last_found,omitzero"`
+	Found     string    `json:"found,omitempty"` // address the last successful round chose
+	LastError string    `json:"last_error,omitempty"`
+	NextRound time.Time `json:"next_round,omitzero"` // when the next retry is due
 }
 
 // ReadStatus reads status.json from an agent state dir. The error wraps
