@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // fakeRunner records commands and simulates just enough of scutil,
@@ -158,3 +159,5 @@ func hasCall(calls []string, prefix string) bool {
 	}
 	return false
 }
+
+func init() { settleDelay = 10 * time.Millisecond }

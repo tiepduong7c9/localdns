@@ -288,6 +288,16 @@ func (m *Manager) Apply(ctx context.Context, d Desired) error {
 	// crash, say) gets that hook, at most once per retryEvery so a check
 	// that keeps failing does not restart services in a loop.
 	checks := m.verify(ctx, d)
+	if changedAny(hooks) && !allOK(checks) {
+		// configd / resolved pick up changes asynchronously; look again shortly.
+		t := time.NewTimer(settleDelay)
+		select {
+		case <-ctx.Done():
+		case <-t.C:
+		}
+		t.Stop()
+		checks = m.verify(ctx, d)
+	}
 	retry := map[string]bool{}
 	for _, c := range checks {
 		if !c.OK && c.hook != "" && !hooks[c.hook] && time.Since(m.lastRetry[c.hook]) >= retryEvery {
@@ -590,6 +600,27 @@ func (m *Manager) verify(ctx context.Context, d Desired) []Check {
 		checks = append(checks, c)
 	}
 	return checks
+}
+
+// settleDelay is how long Apply waits before re-checking right after a change.
+var settleDelay = time.Second
+
+func changedAny(hooks map[string]bool) bool {
+	for h, on := range hooks {
+		if on && h != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func allOK(cs []Check) bool {
+	for _, c := range cs {
+		if !c.OK {
+			return false
+		}
+	}
+	return true
 }
 
 // globalHas reports whether the "Global:" line of resolvectl dns/domain
