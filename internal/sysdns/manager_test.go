@@ -512,12 +512,12 @@ func check(st Status, name string) (Check, bool) {
 	return Check{}, false
 }
 
-// Finding from the real macOS test: with Tailscale (supplemental resolver,
-// order ~101400) its search domain came before ours. A low SearchOrder puts
-// the suffix first.
-func TestMacOSSearchFirstBeatsVPN(t *testing.T) {
+// SearchOrder puts the suffix before other supplemental resolvers' domains
+// (a VPN that is not the primary service).
+func TestMacOSSearchFirstOrdersSupplementals(t *testing.T) {
 	r := newRig(t, "darwin")
-	r.run.vpnDomain, r.run.vpnOrder = "tailad2226.ts.net", 101400
+	r.run.primary = []string{}
+	r.run.vpnDomain, r.run.vpnOrder = "corp.example", 101400
 
 	m := r.managerWith(t, Settings{Mode: ModeAuto, Listen: macListen, SearchFirst: true})
 	if err := m.Apply(ctx, lan()); err != nil {
@@ -528,10 +528,10 @@ func TestMacOSSearchFirstBeatsVPN(t *testing.T) {
 	}
 	st := m.Status()
 	c, ok := check(st, "search order")
-	if !st.Healthy || !ok || !c.OK {
+	if !st.Healthy || !ok || !c.OK || c.Warn {
 		t.Errorf("status %+v", st)
 	}
-	if c, _ := check(st, "search domain"); !strings.Contains(c.Detail, "position 1 of 3: lan, tailad2226.ts.net, home.arpa") {
+	if c, _ := check(st, "search domain"); !strings.Contains(c.Detail, "position 1 of 2: lan, corp.example") {
 		t.Errorf("search domain detail %q", c.Detail)
 	}
 
@@ -547,24 +547,34 @@ func TestMacOSSearchFirstBeatsVPN(t *testing.T) {
 	if _, ok := check(st, "search order"); ok || !st.Healthy {
 		t.Errorf("status without search_first %+v", st)
 	}
-	if c, _ := check(st, "search domain"); !strings.Contains(c.Detail, "position 3 of 3: tailad2226.ts.net, home.arpa, lan") {
+	if c, _ := check(st, "search domain"); !strings.Contains(c.Detail, "position 2 of 2: corp.example, lan") {
 		t.Errorf("search domain detail %q", c.Detail)
 	}
 }
 
-// Another tool with an even lower order wins: the check says so (unhealthy)
-// instead of claiming success.
-func TestMacOSSearchOrderCheckFails(t *testing.T) {
+// Real-Mac finding (2026-12-24): Tailscale was the primary resolver; its
+// domain stays first whatever our SearchOrder. That is a warning, not a
+// failure: the integration stays healthy.
+func TestMacOSPrimaryResolverFirstIsAWarning(t *testing.T) {
 	r := newRig(t, "darwin")
-	r.run.vpnDomain, r.run.vpnOrder = "corp.example", 10
+	r.run.primary = []string{"tailad2226.ts.net"}
 	m := r.managerWith(t, Settings{Mode: ModeAuto, Listen: macListen, SearchFirst: true})
 	if err := m.Apply(ctx, lan()); err != nil {
 		t.Fatal(err)
 	}
 	st := m.Status()
 	c, _ := check(st, "search order")
-	if st.Healthy || c.OK || !strings.Contains(c.Detail, "corp.example is searched first") {
-		t.Errorf("status %+v", st)
+	if !st.Applied || !st.Healthy || !c.OK || !c.Warn {
+		t.Fatalf("status %+v", st)
+	}
+	if want := "tailad2226.ts.net searched before lan (primary resolver's domains, e.g. a VPN such as Tailscale); bare names that also exist there resolve to it — use name.lan"; c.Detail != want {
+		t.Errorf("detail %q", c.Detail)
+	}
+	// A warning must not trigger the settle re-check or hooks on later applies.
+	r.run.take()
+	m.Apply(ctx, lan())
+	if hasCall(r.run.take(), "killall") {
+		t.Error("cache flush on unchanged apply")
 	}
 }
 

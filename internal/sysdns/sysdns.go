@@ -171,16 +171,19 @@ type Settings struct {
 	KeepHostsOnStop bool           // leave the hosts block on a clean stop
 	StateDir        string         // where applied.json lives
 	// SearchFirst (macOS) gives the dynamic-store entry a low SearchOrder so
-	// the suffix comes first in the search list, before e.g. a VPN's domain.
+	// the suffix comes before other *supplemental* search domains. It cannot
+	// beat the primary resolver's domains (see SearchFirstOrder).
 	SearchFirst bool
 }
 
-// SearchFirstOrder is the SearchOrder used with SearchFirst. configd puts a
-// supplemental resolver's search domain in front of the default resolver's
-// domains when its SearchOrder is lower than the default resolver's order
-// (200000 for normal services), and sorts supplemental resolvers by
-// SearchOrder. VPN resolvers (e.g. Tailscale's) use orders around 100000;
-// 1000 stays below those.
+// SearchFirstOrder is the SearchOrder used with SearchFirst. configd builds
+// the search list from the primary (default) resolver's domains, then
+// appends the supplemental resolvers' domains ordered by SearchOrder. A low
+// order therefore puts the suffix before other supplemental entries (orders
+// around 100000 are common), but never before the primary resolver's
+// domains: verified on the user's Mac (2026-12-24), where Tailscale was the
+// primary resolver and its domain stayed first despite our order 1000.
+// localdns deliberately does not try to become the primary resolver.
 const SearchFirstOrder = 1000
 
 // Desired is what the system should point at: the suffix (the server's) and,

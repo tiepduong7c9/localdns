@@ -215,6 +215,9 @@ func printAgentStatus(w io.Writer, st agent.Status, now time.Time) {
 			state = "agent not running; changes left in place: " + strings.Join(o.Changes, ", ")
 		case o.Applied && o.Healthy:
 			state = "applied, healthy"
+			if n := warnings(o.Checks); n > 0 {
+				state += fmt.Sprintf(" (%d warning%s)", n, map[bool]string{true: "s"}[n > 1])
+			}
 		case o.Applied:
 			state = "applied, NOT healthy (see checks)"
 		case o.Error != "":
@@ -224,8 +227,11 @@ func printAgentStatus(w io.Writer, st agent.Status, now time.Time) {
 		if live == agent.Alive {
 			for _, c := range o.Checks {
 				mark := "ok  "
-				if !c.OK {
+				switch {
+				case !c.OK:
 					mark = "FAIL"
+				case c.Warn:
+					mark = "warn"
 				}
 				fmt.Fprintf(tw, "\t  %s %s: %s\n", mark, c.Name, c.Detail)
 			}
@@ -241,6 +247,16 @@ func printAgentStatus(w io.Writer, st agent.Status, now time.Time) {
 			fmt.Fprintf(w, "  - %s\n", x)
 		}
 	}
+}
+
+func warnings(cs []sysdns.Check) int {
+	n := 0
+	for _, c := range cs {
+		if c.OK && c.Warn {
+			n++
+		}
+	}
+	return n
 }
 
 func since(now, t time.Time) string {

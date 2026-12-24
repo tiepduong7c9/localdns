@@ -166,3 +166,19 @@ func readFileT(p string) string {
 	b, _ := os.ReadFile(p)
 	return string(b)
 }
+
+func TestStatusShowsWarningButHealthy(t *testing.T) {
+	state := t.TempDir()
+	st := agent.Status{Running: true, PID: os.Getpid(), Updated: time.Now(), StatusIntervalS: 30, Suffix: "lan",
+		OS: &sysdns.Status{Mode: "auto", Backend: sysdns.BackendMacOS, Applied: true, Healthy: true, Checks: []sysdns.Check{
+			{Name: "search domain", OK: true, Detail: "lan (position 2 of 2: tailad2226.ts.net, lan)"},
+			{Name: "search order", OK: true, Warn: true, Detail: "tailad2226.ts.net searched before lan"},
+		}}}
+	writeStatusFile(t, state, st)
+	out, _, _ := runCLI(t, "status", "--state-dir", state)
+	for _, w := range []string{"— applied, healthy (1 warning)", "ok   search domain:", "warn search order: tailad2226.ts.net searched before lan"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("status lacks %q:\n%s", w, out)
+		}
+	}
+}

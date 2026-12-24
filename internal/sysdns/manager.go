@@ -100,6 +100,7 @@ func ReadApplied(stateDir string) (Applied, error) {
 type Check struct {
 	Name   string `json:"name"`
 	OK     bool   `json:"ok"`
+	Warn   bool   `json:"warn,omitempty"` // OK, but worth knowing; does not affect health
 	Detail string `json:"detail,omitempty"`
 
 	hook string // a hook that may fix it
@@ -572,9 +573,15 @@ func (m *Manager) verify(ctx context.Context, d Desired) []Check {
 		}
 		checks = append(checks, route, search)
 		if m.set.SearchFirst && search.OK {
-			c := Check{Name: "search order", OK: true, Detail: d.Suffix + " is tried first, so bare names resolve here before other search domains"}
+			// Informational only: the primary resolver's domains (e.g. a VPN
+			// such as Tailscale when it is the primary service) always come
+			// first and localdns does not try to become the primary resolver.
+			c := Check{Name: "search order", OK: true, Detail: d.Suffix + " is searched first, so bare names resolve here before other search domains"}
 			if list := searchList(out); len(list) > 0 && list[0] != d.Suffix {
-				c = Check{Name: c.Name, Detail: fmt.Sprintf("%s is searched first, not %s; bare names that also exist there resolve to it (use name.%s)", list[0], d.Suffix, d.Suffix)}
+				i := slices.Index(list, d.Suffix)
+				c.Warn = true
+				c.Detail = fmt.Sprintf("%s searched before %s (primary resolver's domains, e.g. a VPN such as Tailscale); bare names that also exist there resolve to it — use name.%s",
+					strings.Join(list[:i], ", "), d.Suffix, d.Suffix)
 			}
 			checks = append(checks, c)
 		}

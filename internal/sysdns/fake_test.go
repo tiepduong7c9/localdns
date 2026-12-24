@@ -21,8 +21,9 @@ type fakeRunner struct {
 	calls []string
 	store map[string]map[string][]string // scutil dynamic store
 
-	noSearchMerge bool   // configd does not merge the supplemental search domain
-	vpnDomain     string // another supplemental resolver's search domain (e.g. Tailscale)
+	noSearchMerge bool     // configd does not merge the supplemental search domain
+	primary       []string // primary resolver's search domains; nil = [home.arpa], empty = none
+	vpnDomain     string   // another supplemental resolver's search domain
 	vpnOrder      int
 	resolvedDNS   string
 	resolvedDom   string
@@ -122,11 +123,11 @@ func renderDict(d map[string][]string) string {
 }
 
 // scutilDNS renders a `scutil --dns`-like report from the store. The
-// default resolver's search list follows configd's update_search_domains:
-// supplemental resolvers sorted by SearchOrder (default 200000); one whose
-// order is below the default resolver's (200000) is inserted before the
-// default domains, others are appended. f.vpn simulates another supplemental
-// resolver with a search domain (Tailscale: ts.net domain, order 101400).
+// default resolver's search list follows what the real Mac showed
+// (2026-12-24): the primary resolver's domains (f.primary, default
+// home.arpa) first, then the supplemental resolvers' search domains sorted
+// by SearchOrder (default 200000), duplicates skipped. f.vpnDomain adds
+// another supplemental resolver (order f.vpnOrder).
 func (f *fakeRunner) scutilDNS() string {
 	type sup struct {
 		domain string
@@ -146,14 +147,13 @@ func (f *fakeRunner) scutilDNS() string {
 		}
 	}
 	sort.SliceStable(sups, func(i, j int) bool { return sups[i].order < sups[j].order })
-	list := []string{"home.arpa"}
-	front := 0
+	list := slices.Clone(f.primary)
+	if list == nil {
+		list = []string{"home.arpa"}
+	}
 	if !f.noSearchMerge {
 		for _, s := range sups {
-			if s.order < 200000 {
-				list = slices.Insert(list, front, s.domain)
-				front++
-			} else {
+			if !slices.Contains(list, s.domain) {
 				list = append(list, s.domain)
 			}
 		}
