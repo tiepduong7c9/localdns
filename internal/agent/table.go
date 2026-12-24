@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"localdns/internal/api"
-	"localdns/internal/names"
+	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/names"
 )
 
 // Source is the read side of the agent's name table. The DNS responder (M3)

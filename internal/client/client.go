@@ -15,8 +15,8 @@ import (
 	"strconv"
 	"time"
 
-	"localdns/internal/api"
-	"localdns/internal/certs"
+	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/certs"
 )
 
 // Client is an API client. The zero value is not usable; use New.

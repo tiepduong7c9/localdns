@@ -18,10 +18,10 @@ import (
 	"sync"
 	"time"
 
-	"localdns/internal/certs"
-	"localdns/internal/fsutil"
-	"localdns/internal/registry"
-	"localdns/internal/token"
+	"github.com/tiepduong7c9/localdns/internal/certs"
+	"github.com/tiepduong7c9/localdns/internal/fsutil"
+	"github.com/tiepduong7c9/localdns/internal/registry"
+	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 // Files in the data dir.

@@ -13,7 +13,7 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"localdns/internal/agent"
+	"github.com/tiepduong7c9/localdns/internal/agent"
 )
 
 // agentConfig builds the agent config: defaults < config file < flags.

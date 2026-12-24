@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"localdns/internal/api"
-	"localdns/internal/registry"
-	"localdns/internal/token"
+	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/registry"
+	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 // MaxWait caps the long-poll wait of GET /v1/map.

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"localdns/internal/server"
+	"github.com/tiepduong7c9/localdns/internal/server"
 )
 
 func TestParseArgsInterleaved(t *testing.T) {

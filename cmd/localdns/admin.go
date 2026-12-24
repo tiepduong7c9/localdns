@@ -14,10 +14,10 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"localdns/internal/api"
-	"localdns/internal/client"
-	"localdns/internal/server"
-	"localdns/internal/token"
+	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/client"
+	"github.com/tiepduong7c9/localdns/internal/server"
+	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 const requestTimeout = 15 * time.Second

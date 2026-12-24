@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"localdns/internal/api"
-	"localdns/internal/token"
+	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 func ip(s string) netip.Addr { return netip.MustParseAddr(s) }

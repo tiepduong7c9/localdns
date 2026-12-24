@@ -18,9 +18,9 @@ import (
 	"sync"
 	"time"
 
-	"localdns/internal/api"
-	"localdns/internal/client"
-	"localdns/internal/token"
+	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/client"
+	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 // Locator finds the main node's API address ("host:port"). M2 has only

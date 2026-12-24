@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"localdns/internal/api"
-	"localdns/internal/certs"
-	"localdns/internal/client"
-	"localdns/internal/token"
+	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/certs"
+	"github.com/tiepduong7c9/localdns/internal/client"
+	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 type testServer struct {

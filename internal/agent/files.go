@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"localdns/internal/api"
-	"localdns/internal/fsutil"
+	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/fsutil"
 )
 
 // Files in the agent state dir.

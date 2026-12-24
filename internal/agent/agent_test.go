@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"localdns/internal/client"
-	"localdns/internal/server"
+	"github.com/tiepduong7c9/localdns/internal/client"
+	"github.com/tiepduong7c9/localdns/internal/server"
 )
 
 // --- test harness: a real M1 server and in-process agents on loopback ---

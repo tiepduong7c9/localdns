@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"localdns/internal/agent"
-	"localdns/internal/server"
+	"github.com/tiepduong7c9/localdns/internal/agent"
+	"github.com/tiepduong7c9/localdns/internal/server"
 )
 
 // TestMain keeps `status` from reading a real agent state dir on this machine.

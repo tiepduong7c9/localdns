@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"time"
 
-	"localdns/internal/api"
-	"localdns/internal/config"
-	"localdns/internal/names"
-	"localdns/internal/token"
+	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/config"
+	"github.com/tiepduong7c9/localdns/internal/names"
+	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 // DefaultConfigPath is where `localdns agent` looks for its config file.

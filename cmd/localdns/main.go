@@ -16,8 +16,8 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"localdns/internal/server"
-	"localdns/internal/token"
+	"github.com/tiepduong7c9/localdns/internal/server"
+	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 // version is set at build time: -ldflags "-X main.version=v0.1.0".

@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"localdns/internal/token"
+	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 func TestLoadOrCreate(t *testing.T) {

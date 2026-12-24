@@ -6,9 +6,9 @@ import (
 	"runtime"
 	"time"
 
-	"localdns/internal/config"
-	"localdns/internal/names"
-	"localdns/internal/registry"
+	"github.com/tiepduong7c9/localdns/internal/config"
+	"github.com/tiepduong7c9/localdns/internal/names"
+	"github.com/tiepduong7c9/localdns/internal/registry"
 )
 
 // Config is the main node's configuration (server.conf).

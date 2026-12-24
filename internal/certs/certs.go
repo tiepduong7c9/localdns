@@ -18,8 +18,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"localdns/internal/fsutil"
-	"localdns/internal/token"
+	"github.com/tiepduong7c9/localdns/internal/fsutil"
+	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 // File names inside the data dir.

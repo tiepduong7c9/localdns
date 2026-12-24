@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/api"
 )
 
 // clock is a settable time source for tests.

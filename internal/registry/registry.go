@@ -18,9 +18,9 @@ import (
 	"sync"
 	"time"
 
-	"localdns/internal/api"
-	"localdns/internal/fsutil"
-	"localdns/internal/names"
+	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/fsutil"
+	"github.com/tiepduong7c9/localdns/internal/names"
 )
 
 // Errors returned by the registry (possibly wrapped with details).
