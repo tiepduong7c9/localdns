@@ -1,0 +1,131 @@
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"net/netip"
+	"os"
+	"runtime"
+	"strconv"
+	"time"
+
+	"localdns/internal/api"
+	"localdns/internal/config"
+	"localdns/internal/names"
+	"localdns/internal/token"
+)
+
+// DefaultConfigPath is where `localdns agent` looks for its config file.
+const DefaultConfigPath = "/etc/localdns/agent.conf"
+
+// Modes (DESIGN.md §9). Accepted and validated in M2; used from M3/M4 on.
+const (
+	ModeAuto     = "auto"
+	ModeResolver = "resolver"
+	ModeHosts    = "hosts"
+)
+
+// Config is the agent configuration (agent.conf).
+type Config struct {
+	Server          string        // main node "host[:port]"; empty = discovery (M5, not available yet)
+	JoinToken       string        // ldj1-… (required; pins the server certificate)
+	Name            string        // requested name; empty = normalised hostname
+	Suffix          string        // expected suffix; the server's value wins
+	Mode            string        // auto | resolver | hosts (M3/M4)
+	Listen          string        // DNS responder address (M3); empty = platform default
+	Heartbeat       time.Duration // 0 = interval told by the server (30s); capped at the server's value
+	KeepHostsOnStop bool          // hosts mode (M3/M4)
+	StateDir        string        // agent.json, map.json, status.json
+	IP              string        // fixed LAN IPv4 to register; empty = auto-detect
+}
+
+// DefaultStateDir is the platform's agent state dir. LOCALDNS_STATE_DIR
+// overrides it (unprivileged runs, tests).
+func DefaultStateDir() string {
+	if d := os.Getenv("LOCALDNS_STATE_DIR"); d != "" {
+		return d
+	}
+	if runtime.GOOS == "darwin" {
+		return "/Library/Application Support/localdns"
+	}
+	return "/var/lib/localdns"
+}
+
+// DefaultConfig returns the built-in defaults.
+func DefaultConfig() Config {
+	return Config{Suffix: "lan", Mode: ModeAuto, StateDir: DefaultStateDir()}
+}
+
+// LoadConfigFile applies an agent.conf file on top of c. Unknown keys are an error.
+func LoadConfigFile(path string, c *Config) error {
+	v, err := config.ParseFile(path)
+	if err != nil {
+		return err
+	}
+	b := config.Bind(v)
+	b.String("server", &c.Server)
+	b.String("join_token", &c.JoinToken)
+	b.String("name", &c.Name)
+	b.String("suffix", &c.Suffix)
+	b.String("mode", &c.Mode)
+	b.String("listen", &c.Listen)
+	b.Duration("heartbeat", &c.Heartbeat)
+	b.Bool("keep_hosts_on_stop", &c.KeepHostsOnStop)
+	b.String("state_dir", &c.StateDir)
+	b.String("ip", &c.IP)
+	if err := b.Err(); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
+}
+
+// ErrNoServer is returned while discovery (M5) does not exist yet.
+var ErrNoServer = errors.New("server is not set (automatic discovery arrives in M5); set server = \"<main-node-ip>:7053\"")
+
+// Validate checks the config.
+func (c *Config) Validate() error {
+	if c.JoinToken == "" {
+		return errors.New("join_token is required (get it on the main node with `localdns server token`)")
+	}
+	if _, err := token.Parse(c.JoinToken, token.Join); err != nil {
+		return fmt.Errorf("join_token: %w", err)
+	}
+	if c.Server == "" {
+		return ErrNoServer
+	}
+	if err := names.ValidSuffix(c.Suffix); err != nil {
+		return fmt.Errorf("suffix: %w", err)
+	}
+	if c.Name != "" {
+		if _, err := names.Canonical(c.Name, c.Suffix, false); err != nil {
+			return fmt.Errorf("name: %w", err)
+		}
+	}
+	switch c.Mode {
+	case ModeAuto, ModeResolver, ModeHosts:
+	default:
+		return fmt.Errorf("mode: %q is not auto, resolver or hosts", c.Mode)
+	}
+	if c.Heartbeat != 0 && c.Heartbeat < time.Second {
+		return errors.New("heartbeat must be at least 1s")
+	}
+	if c.StateDir == "" {
+		return errors.New("state_dir is empty")
+	}
+	if c.IP != "" {
+		ip, err := netip.ParseAddr(c.IP)
+		if err != nil || !ip.Unmap().Is4() {
+			return fmt.Errorf("ip: %q is not an IPv4 address", c.IP)
+		}
+	}
+	return nil
+}
+
+// withDefaultPort adds the API port to "host" if it has none.
+func withDefaultPort(server string) string {
+	if _, _, err := net.SplitHostPort(server); err != nil {
+		return net.JoinHostPort(server, strconv.Itoa(api.DefaultPort))
+	}
+	return server
+}
