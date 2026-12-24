@@ -69,8 +69,8 @@ type Options struct {
 	Version string
 	Log     *slog.Logger
 
-	Locator  Locator               // default StaticLocator(Config.Server)
-	IPSource IPSource              // default FixedIPSource(Config.IP) or DialIPSource
+	Locator  Locator                // default StaticLocator(Config.Server)
+	IPSource IPSource               // default FixedIPSource(Config.IP) or DialIPSource
 	Hostname func() (string, error) // default os.Hostname
 
 	IPCheckInterval time.Duration // default 5s

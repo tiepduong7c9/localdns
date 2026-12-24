@@ -432,4 +432,3 @@ func TestStatusJSONShape(t *testing.T) {
 		t.Error("status.json leaks a secret")
 	}
 }
-

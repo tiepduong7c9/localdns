@@ -91,16 +91,8 @@ func withTimeout() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.Background(), requestTimeout)
 }
 
-func cmdStatus(args []string, w io.Writer) error {
-	c, pos, err := adminCommand("status", args, nil)
-	if err != nil {
-		return err
-	}
-	if len(pos) > 0 {
-		return usageError("status takes no arguments")
-	}
-	ctx, cancel := withTimeout()
-	defer cancel()
+// printServerStatus prints the main node's status (admin API).
+func printServerStatus(ctx context.Context, w io.Writer, c *client.Client) error {
 	st, err := c.Status(ctx)
 	if err != nil {
 		return err

@@ -1,6 +1,7 @@
 // Command localdns: stable LAN names without a cloud.
 //
-// M1 implements the main node (`localdns server`) and the admin CLI.
+// M1 implements the main node (`localdns server`) and the admin CLI; M2 the
+// agent (`localdns agent`: register, heartbeat, map sync + cache) and its status.
 package main
 
 import (
@@ -27,8 +28,11 @@ const usage = `localdns — stable names for the machines on your LAN
 Usage:
   localdns server [-config f] [-data-dir d] [-listen addr]   run the main node (foreground)
   localdns server token [--rotate]                           print / rotate the join token
+  localdns agent [-config f] [-state-dir d] [-server addr]   run the agent (foreground)
+        [-join-token t] [-name n] [-ip a] [-v]
 
-  localdns status                                            main node status and warnings
+  localdns status [--state-dir d]                            local agent status, plus the main
+                                                             node's status if an admin token is found
   localdns names ls                                          list all names (auto + manual)
   localdns names add <name> <ip> [--comment c] [--force]     add or replace a custom name
   localdns names rm <name>                                   remove a custom name
@@ -41,6 +45,10 @@ Admin commands talk to the main node's API. Options:
   --server host[:port]      main node (default 127.0.0.1:7053, env LOCALDNS_SERVER)
   --admin-token-file f      admin token file (env LOCALDNS_ADMIN_TOKEN holds the token itself)
   --data-dir d              read admin.token from here (default: the server's data dir)
+
+The agent reads /etc/localdns/agent.conf (server, join_token, name, ip, state_dir, …)
+if it exists; flags override it. It needs no root in this version: use -state-dir
+(or LOCALDNS_STATE_DIR) to run it from a normal user.
 `
 
 func main() {
@@ -61,6 +69,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		} else {
 			err = cmdServer(rest, stderr)
 		}
+	case "agent":
+		err = cmdAgent(rest, stderr)
 	case "status":
 		err = cmdStatus(rest, stdout)
 	case "names":
