@@ -4,10 +4,13 @@ Stable names for the machines on your LAN — like Tailscale MagicDNS, but
 local only: no cloud, no relays, no tunnel.
 
 ```
-ssh root@test-vm1        # bare name
-ssh root@test-vm1.lan    # full name
-open http://plex.lan     # custom name defined by the admin
+ssh root@test-vm1
+ssh root@test-vm1.lan
+open http://plex.lan
 ```
+
+Bare names (`test-vm1`) and full names (`test-vm1.lan`) both work; `plex` is a
+custom name defined by the admin.
 
 **Status:** M1–M4 done — the main node (`localdns server`: registry, HTTPS
 API, tokens, admin CLI, Docker image), the agent (`localdns agent`: joins,
@@ -47,12 +50,19 @@ real agent in hosts mode inside a throwaway Docker container (see its header).
 
 ## Install the agent on a machine (macOS, Linux with systemd)
 
+Get the join token with `localdns server token` on the main node, then:
+
 ```
-sudo ./localdns install --server 192.168.1.10 --join-token "ldj1-…"   # token: `localdns server token` on the main node
-localdns status                                                     # os: … applied, healthy
-ping test-vm1.lan; ssh root@test-vm1
-sudo localdns uninstall            # stop, undo every change; --purge also deletes config + node identity
+sudo ./localdns install --server 192.168.1.10 --join-token "ldj1-…"
+localdns status
+ping test-vm1.lan
+ssh root@test-vm1
+sudo localdns uninstall
 ```
+
+`status` should show `os: … applied, healthy`. `uninstall` stops the agent and
+undoes every change; `uninstall --purge` also deletes the config and the node
+identity.
 
 `install` writes `/etc/localdns/agent.conf` (0600), copies the binary to
 `/usr/local/bin/localdns`, installs a launchd daemon
@@ -65,7 +75,7 @@ The running agent (as root) points the OS at its responder — `mode = auto`:
 
 | System | What the agent changes (removed again on stop) |
 |---|---|
-| macOS | `/etc/resolver/lan` (→ 127.0.0.1 port 5335) + dynamic-store key `State:/Network/Service/localdns/DNS` (search domain `lan`, in memory only) |
+| macOS | `/etc/resolver/lan` (→ 127.0.0.1 port 5335) + dynamic-store key `State:/Network/Service/localdns/DNS` (search domain `lan`, searched first; in memory only) |
 | Linux + systemd-resolved | `/etc/systemd/resolved.conf.d/localdns.conf` (`DNS=127.0.0.153`, `Domains=lan`), then reloads resolved |
 | other Linux (`mode = hosts`) | a `# BEGIN localdns … # END localdns` block in `/etc/hosts`, kept in sync with the map |
 
@@ -76,6 +86,11 @@ so a crashed agent's leftovers are cleaned up on the next start, by
 mode the block is removed on a clean stop and kept after a crash
 (`keep_hosts_on_stop = true` keeps it on stop too). `mode = off` changes nothing.
 
+On macOS `lan` is put first in the search list (`search_first = true`, the
+default), so a bare name that also exists under another search domain (for
+example Tailscale's `….ts.net`) resolves to the LAN name. The full name
+(`name.lan`) never depends on search order.
+
 ## Run the main node locally (try it out)
 
 ```
@@ -83,8 +98,10 @@ mode the block is removed on a clean stop and kept after a crash
 ./localdns names add plex 192.168.1.20 --comment "media server" --data-dir ./data
 ./localdns names ls --data-dir ./data
 ./localdns status --data-dir ./data
-./localdns server token --data-dir ./data     # join token for agents (keep it secret)
+./localdns server token --data-dir ./data
 ```
+
+The last command prints the join token for agents (keep it secret).
 
 Then run an agent against it, unprivileged, with its own state dir (an
 unprivileged agent never changes system DNS; it says so in its log and status). On the
@@ -100,10 +117,13 @@ join_token = "$(./localdns server token --data-dir ./data)"
 EOF
 chmod 600 agent.conf
 ./localdns agent -config agent.conf -state-dir ./agent-state -ip 192.168.1.11 &
-./localdns status --state-dir ./agent-state --data-dir ./data   # agent + main node + DNS listener
-./localdns resolve plex --state-dir ./agent-state               # plex.lan. 10 IN A 192.168.1.20
-dig @127.0.0.1 -p 5335 plex.lan                                 # the same, with dig
+./localdns status --state-dir ./agent-state --data-dir ./data
+./localdns resolve plex --state-dir ./agent-state
+dig @127.0.0.1 -p 5335 plex.lan
 ```
+
+`status` shows the agent, the main node and the DNS listener; `resolve` and
+`dig` both answer `plex.lan. 10 IN A 192.168.1.20`.
 
 `localdns resolve <name>` asks the agent's responder directly (it finds the
 address in the agent's status), adds the suffix to bare names and explains

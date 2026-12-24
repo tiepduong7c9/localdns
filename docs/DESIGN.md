@@ -4,8 +4,8 @@ Status: **accepted** (2026-12-24). Open questions resolved (§16).
 M1 (main node: registry, API, tokens, admin CLI, Docker image), M2 (agent:
 register, heartbeat, IP watch, map sync, offline cache, `status`), M3 (agent's
 loopback DNS responder, `localdns resolve`) and M4 (OS integration, `install` /
-`uninstall`; §9.7) are implemented. M4 still needs the user's real-macOS check
-(docs/TESTING-M4.md).
+`uninstall`; §9.7) are implemented. M4 macOS verified on the user's Mac
+2026-12-24 (docs/TESTING-M4.md).
 
 localdns gives every machine on a home/office LAN a stable name that resolves
 through DNS, like Tailscale MagicDNS but with no cloud and no tunnel:
@@ -426,6 +426,20 @@ macOS sends every `*.lan` lookup through getaddrinfo/mDNSResponder to us.
 Plan: scutil dynamic store first; prototype early in M4 to confirm macOS merges
 the supplemental `SearchDomains` into the global search list (check with
 `scutil --dns`). If it doesn't, fall back to networksetup with merge + restore.
+**Result (2026-12-24, user's Mac): the dynamic store works** — `search domain :
+lan` appears in the default resolver and bare names resolve. The networksetup
+fallback is not needed and not built.
+
+**Search order.** configd builds the default search list from the primary
+service's domains plus the supplemental resolvers' domains, sorted by their
+`SearchOrder` (default 200000); a supplemental domain whose order is lower than
+the default resolver's (200000) goes *in front*, otherwise it is appended. VPN
+clients such as Tailscale register with orders around 100000, so without an
+order our `lan` came after `….ts.net` and a bare name that exists in both (the
+Mac's own name) resolved through Tailscale (found in the user's test). The
+agent therefore sets `SearchOrder = 1000` on its entry (`search_first = true`,
+default; `false` omits the key). This only changes ordering: the entry's
+resolver matches nothing but `lan`.
 
 **Testing caveat**: `dig` and `nslookup` read `/etc/resolv.conf` directly and
 **bypass** `/etc/resolver/*` and the dynamic store. Use instead:
@@ -543,7 +557,10 @@ A managed block in the hosts file, rewritten on every map change:
   runs), then **verifies**:
   - macOS: resolver file content; dynamic-store key values (`scutil` "show");
     `scutil --dns` has a resolver with `domain : <suffix>` and `search domain[n] :
-    <suffix>` (the bare-name check).
+    <suffix>` (the bare-name check; the detail shows the position in the
+    default resolver's search list); with `search_first`, a `search order` check
+    that the suffix is `search domain[0]` (fails, naming the winner, if another
+    tool uses an even lower order).
   - resolved: drop-in content; `resolvectl dns` / `resolvectl domain` list our
     server / suffix under `Global:`. If not (resolved restarted, or crash between
     write and reload) resolved is reloaded once (at most every 10 min).
@@ -565,7 +582,8 @@ A managed block in the hosts file, rewritten on every map change:
     127.0.0.1`, `port 5335` (from the bound listen address).
   - macOS dynamic store via `scutil` stdin: `d.init; d.add ServerAddresses *
     127.0.0.1; d.add ServerPort # 5335; d.add SupplementalMatchDomains * lan;
-    d.add SearchDomains * lan; set State:/Network/Service/localdns/DNS`.
+    d.add SearchDomains * lan; d.add SearchOrder # 1000; set
+    State:/Network/Service/localdns/DNS` (`SearchOrder` only with `search_first`).
   - Linux `/etc/systemd/resolved.conf.d/localdns.conf`: `[Resolve] DNS=127.0.0.153`
     (`ip:port` if the port is not 53) and `Domains=lan`.
   - hosts block: `# BEGIN localdns (managed — do not edit)` … `# END localdns`, one
@@ -627,6 +645,7 @@ mode        = "auto"        # auto | resolver | hosts | off  (§9.7; off = no sy
 listen      = ""            # DNS responder, loopback IP:port; empty = platform default (§8)
 heartbeat   = ""            # empty = server's interval (30s); may only be shorter
 keep_hosts_on_stop = false   # true = leave the hosts block in place on a clean stop
+search_first = true          # macOS: search lan before other domains (e.g. a VPN's); §9.1
 state_dir   = ""            # empty = platform default (below); env LOCALDNS_STATE_DIR
 ip          = ""            # fixed LAN IPv4 to register; empty = auto-detect (§6.1)
 ```
@@ -783,7 +802,7 @@ Never touches this Mac's live DNS/network config; no sudo in tests.
 | **M1** ✅ | Server: registry, state file, name rules, HTTPS API, tokens, admin CLI (`names`, `nodes`, `status`, `server token`), Dockerfile + compose | Unit + loopback API tests pass |
 | **M2** ✅ | Agent: register, heartbeat, IP watch, long-poll sync, disk cache, `status` | Multi-agent loopback test: rename/IP change visible in < 2 s; server-down test |
 | **M3** ✅ | DNS responder on loopback; `localdns resolve`; DNS status in `status` (hosts-file writer moved to M4 with the rest of the OS integration) | DNS unit + fuzz + loopback integration tests pass |
-| **M4** ✅* | OS integration macOS (resolver file + scutil) and Linux (resolved drop-in, hosts); hosts-file mode writer (table tests, temp root); install/uninstall; launchd/systemd units. *Pending: the user's real-macOS run (docs/TESTING-M4.md); resolv.conf mode deferred | Unit/loopback tests + Linux hosts-mode container e2e pass; macOS verified by the user |
+| **M4** ✅ | OS integration macOS (resolver file + scutil) and Linux (resolved drop-in, hosts); hosts-file mode writer (table tests, temp root); install/uninstall; launchd/systemd units. resolv.conf mode deferred | Unit/loopback tests + Linux hosts-mode container e2e pass; macOS verified by the user 2026-12-24 (search-order fix pending re-test) |
 | **M5** | Discovery (broadcast), remembered server, rediscovery | Loopback + sandbox tests; Synology test with host networking |
 | Later | Windows (NRPT + service), AAAA/IPv6, web UI, encryption/tunnel phase, packaging (Homebrew tap, .deb, Synology SPK) | — |
 
@@ -843,9 +862,11 @@ Implementation choices made in M3:
 
 Implementation choices made in M4:
 - macOS bare names use the scutil dynamic store (`SupplementalMatchDomains` +
-  `SearchDomains`), as recommended; `networksetup -setsearchdomains` stays a
-  documented fallback only, to be built if the user's test shows the search
-  domain is not merged (`status` has a dedicated `search domain` check).
+  `SearchDomains`), as recommended — verified on the user's Mac 2026-12-24, so
+  the `networksetup` fallback is dropped.
+- `search_first = true` (default): `SearchOrder = 1000` on the dynamic-store
+  entry puts `lan` before VPN search domains (Tailscale finding, §9.1); status
+  has a `search order` check. Workaround if another tool still wins: use `name.lan`.
 - Linux `mode = resolver` without systemd-resolved is an error; the opt-in
   resolv.conf editing of §9.3 is deferred (hosts mode covers those systems).
 - New mode `off`; unprivileged `auto` runs change nothing (with a warning).
