@@ -1,0 +1,168 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tiepduong7c9/localdns/internal/agent"
+	"github.com/tiepduong7c9/localdns/internal/sysdns"
+	"github.com/tiepduong7c9/localdns/internal/token"
+)
+
+type cmdRecorder struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (r *cmdRecorder) Run(_ context.Context, stdin, name string, args ...string) (string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls = append(r.calls, strings.Join(append([]string{name}, args...), " "))
+	return "", nil
+}
+
+func asRoot(t *testing.T) {
+	old := geteuid
+	geteuid = func() int { return 0 }
+	t.Cleanup(func() { geteuid = old })
+}
+
+func testJoinToken() string {
+	return token.New(token.Join, make([]byte, token.FingerprintLen)).String()
+}
+
+func TestShellQuote(t *testing.T) {
+	got := shellJoin([]string{"/usr/local/bin/localdns", "install", "--server", "192.168.1.10:7053", "--name", "Tiep's Mac", "", "a b"})
+	want := `/usr/local/bin/localdns install --server 192.168.1.10:7053 --name 'Tiep'\''s Mac' '' 'a b'`
+	if got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestInstallNeedsRoot(t *testing.T) {
+	tok := testJoinToken()
+	conf := filepath.Join(t.TempDir(), "my agent.conf") // needs shell quoting
+	out, errOut, code := runCLI(t, "install", "--config", conf, "--server", "192.168.1.10", "--join-token", tok, "--name", "my-mac")
+	if code != 1 || !strings.Contains(errOut, "needs root") {
+		t.Fatalf("code %d, stderr %q", code, errOut)
+	}
+	exe, _ := os.Executable()
+	wantCmd := "sudo " + shellJoin([]string{exe, "install", "--config", conf, "--server", "192.168.1.10", "--join-token", tok, "--name", "my-mac"})
+	if !strings.Contains(out, wantCmd+"\n") {
+		t.Errorf("sudo command missing:\n%s\nwant line: %s", out, wantCmd)
+	}
+	for _, w := range []string{"It will:", "write " + conf + " (mode 0600", "/usr/local/bin/localdns"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("plan lacks %q:\n%s", w, out)
+		}
+	}
+	if fileExists(conf) {
+		t.Error("config written without root")
+	}
+}
+
+func TestInstallValidatesFirst(t *testing.T) {
+	conf := filepath.Join(t.TempDir(), "agent.conf")
+	out, errOut, code := runCLI(t, "install", "--config", conf, "--server", "192.168.1.10", "--join-token", "nope")
+	if code != 1 || !strings.Contains(errOut, "join_token") || strings.Contains(out, "sudo") {
+		t.Errorf("code %d out %q err %q", code, out, errOut)
+	}
+	_, errOut, code = runCLI(t, "install", "--config", conf, "--join-token", testJoinToken())
+	if code != 1 || !strings.Contains(errOut, "server") {
+		t.Errorf("missing server: %d %q", code, errOut)
+	}
+	_, errOut, code = runCLI(t, "install", "server")
+	if code != 2 || !strings.Contains(errOut, "Docker") {
+		t.Errorf("install server: %d %q", code, errOut)
+	}
+	_, errOut, code = runCLI(t, "install", "--config", conf, "--server", "x", "--join-token", testJoinToken(), "--mode", "magic")
+	if code != 1 || !strings.Contains(errOut, "mode") {
+		t.Errorf("bad mode: %d %q", code, errOut)
+	}
+}
+
+func TestUninstallAndCleanupNeedRoot(t *testing.T) {
+	out, errOut, code := runCLI(t, "uninstall", "--purge")
+	if code != 1 || !strings.Contains(errOut, "needs root") || !strings.Contains(out, "uninstall --purge\n") || !strings.Contains(out, "delete ") {
+		t.Errorf("uninstall: %d %q %q", code, out, errOut)
+	}
+	out, _, code = runCLI(t, "agent", "--cleanup", "--state-dir", t.TempDir())
+	if code != 1 || !strings.Contains(out, "agent --cleanup --state-dir") {
+		t.Errorf("cleanup: %d %q", code, out)
+	}
+}
+
+func TestAgentExplicitModeNeedsRoot(t *testing.T) {
+	_, errOut, code := runCLI(t, "agent", "--state-dir", t.TempDir(), "--server", "127.0.0.1:1", "--join-token", testJoinToken(), "--mode", "hosts", "--listen", "127.0.0.1:0")
+	if code != 1 || !strings.Contains(errOut, "needs root") {
+		t.Errorf("%d %q", code, errOut)
+	}
+}
+
+func TestAgentCleanupAsRoot(t *testing.T) {
+	asRoot(t)
+	state := t.TempDir()
+	hosts := filepath.Join(sysRoot, "etc/hosts")
+	os.WriteFile(hosts, []byte("127.0.0.1 localhost\n"), 0o644)
+	m, err := sysdns.NewManager(sysEnv(), sysdns.Settings{Mode: sysdns.ModeHosts, StateDir: state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Apply(context.Background(), sysdns.Desired{Suffix: "lan"})
+	if !strings.Contains(readFileT(hosts), "BEGIN localdns") {
+		t.Fatal("setup")
+	}
+	// A crashed agent: status shows the leftovers.
+	os.WriteFile(filepath.Join(state, agent.StatusFile), []byte(`{"running":true,"pid":999999,"updated":"2026-01-01T00:00:00Z"}`), 0o644)
+	out, _, _ := runCLI(t, "status", "--state-dir", state)
+	if !strings.Contains(out, "leftover system DNS changes") || !strings.Contains(out, "localdns block in /etc/hosts") {
+		t.Errorf("status:\n%s", out)
+	}
+	out, errOut, code := runCLI(t, "agent", "--cleanup", "--state-dir", state)
+	if code != 0 || !strings.Contains(out, "removed localdns block in /etc/hosts") {
+		t.Fatalf("%d %q %q", code, out, errOut)
+	}
+	if readFileT(hosts) != "127.0.0.1 localhost\n" {
+		t.Errorf("hosts %q", readFileT(hosts))
+	}
+	out, _, _ = runCLI(t, "agent", "--cleanup", "--state-dir", state)
+	if !strings.Contains(out, "nothing to clean up") {
+		t.Error(out)
+	}
+}
+
+func TestStatusShowsOSIntegration(t *testing.T) {
+	state := t.TempDir()
+	st := agent.Status{Running: true, PID: os.Getpid(), Updated: time.Now(), StatusIntervalS: 30, Suffix: "lan",
+		OS: &sysdns.Status{Mode: "auto", Backend: sysdns.BackendMacOS, Applied: true, Healthy: false, Checks: []sysdns.Check{
+			{Name: "resolver file", OK: true, Detail: "/etc/resolver/lan"},
+			{Name: "search domain", OK: false, Detail: "lan is not in the search list"},
+		}}}
+	writeStatusFile(t, state, st)
+	out, _, _ := runCLI(t, "status", "--state-dir", state)
+	for _, w := range []string{"macos-resolver (mode auto) — applied, NOT healthy", "ok   resolver file: /etc/resolver/lan", "FAIL search domain: lan is not in the search list"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("status lacks %q:\n%s", w, out)
+		}
+	}
+}
+
+func writeStatusFile(t *testing.T, dir string, st agent.Status) {
+	t.Helper()
+	data, err := json.Marshal(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(dir, agent.StatusFile), data, 0o644)
+}
+
+func readFileT(p string) string {
+	b, _ := os.ReadFile(p)
+	return string(b)
+}

@@ -1,0 +1,254 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/tiepduong7c9/localdns/internal/agent"
+	"github.com/tiepduong7c9/localdns/internal/client"
+	"github.com/tiepduong7c9/localdns/internal/service"
+	"github.com/tiepduong7c9/localdns/internal/sysdns"
+	"github.com/tiepduong7c9/localdns/internal/token"
+)
+
+// Seams for tests: the system root, command runner, effective uid and the
+// binary path. Production uses the real system.
+var (
+	sysRoot    = ""               // "" = "/"
+	sysRunner  sysdns.Runner      // nil = real commands
+	geteuid    = os.Geteuid       //
+	executable = os.Executable    //
+	stopWait   = 20 * time.Second // uninstall: wait for the agent to exit
+	sleep      = time.Sleep       //
+)
+
+func sysEnv() sysdns.Env { return sysdns.Env{Root: sysRoot, Run: sysRunner} }
+
+func svcEnv(out io.Writer) service.Env {
+	return service.Env{Root: sysRoot, Run: sysRunner, Out: out}
+}
+
+// errNeedRoot is returned after printing the sudo command to re-run.
+var errNeedRoot = errors.New("this command changes system files and needs root; nothing was changed")
+
+// needRoot prints what the command would do and the exact sudo command.
+func needRoot(w io.Writer, cmd string, args []string, plan []string) error {
+	if len(plan) > 0 {
+		fmt.Fprintf(w, "localdns %s needs root. It will:\n", cmd)
+		for _, p := range plan {
+			fmt.Fprintf(w, "  - %s\n", p)
+		}
+		fmt.Fprintln(w)
+	} else {
+		fmt.Fprintf(w, "localdns %s needs root.\n", cmd)
+	}
+	exe, err := executable()
+	if err != nil {
+		exe = "localdns"
+	}
+	fmt.Fprintf(w, "Re-run it with sudo:\n\n  sudo %s\n\n", shellJoin(append([]string{exe, cmd}, args...)))
+	return errNeedRoot
+}
+
+// shellJoin quotes words for a POSIX shell.
+func shellJoin(words []string) string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		out[i] = shellQuote(w)
+	}
+	return strings.Join(out, " ")
+}
+
+func shellQuote(s string) string {
+	if s == "" {
+		return "''"
+	}
+	safe := true
+	for _, r := range s {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_-./:=@%+,", r)) {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func cmdInstall(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("install", flag.ContinueOnError)
+	configPath := fs.String("config", agent.DefaultConfigPath, "agent config file to write")
+	srv := fs.String("server", "", "main node host[:port]")
+	joinToken := fs.String("join-token", "", "join token (from `localdns server token` on the main node)")
+	name := fs.String("name", "", "requested name (default: hostname)")
+	ip := fs.String("ip", "", "LAN IPv4 to register (default: auto-detect)")
+	mode := fs.String("mode", "", "OS integration: auto | resolver | hosts | off (default auto)")
+	listen := fs.String("listen", "", "DNS responder address (default "+agent.DefaultListen()+")")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	switch {
+	case len(pos) == 0 || (len(pos) == 1 && pos[0] == "agent"):
+	case len(pos) == 1 && pos[0] == "server":
+		return usageError("install server: the main node runs in Docker (see README) or as `localdns server`; only the agent installs as a service in this version")
+	default:
+		return usageError("usage: localdns install [agent] --server host[:port] --join-token ldj1-…")
+	}
+	set := flagsSet(fs)
+
+	// Build and validate the config before asking for root, so a typo is
+	// reported at once. An existing config is the base (re-install/upgrade).
+	cfg := agent.DefaultConfig()
+	loaded := false
+	if err := agent.LoadConfigFile(*configPath, &cfg); err == nil {
+		loaded = true
+	} else if !errors.Is(err, os.ErrNotExist) && !(errors.Is(err, os.ErrPermission) && geteuid() != 0) {
+		return err
+	}
+	for flagName, apply := range map[string]func(){
+		"server": func() { cfg.Server = *srv }, "join-token": func() { cfg.JoinToken = *joinToken },
+		"name": func() { cfg.Name = *name }, "ip": func() { cfg.IP = *ip },
+		"mode": func() { cfg.Mode = *mode }, "listen": func() { cfg.Listen = *listen },
+	} {
+		if set[flagName] {
+			apply()
+		}
+	}
+	unreadable := !loaded && fileExists(*configPath)
+	if !unreadable {
+		if err := cfg.Validate(); err != nil {
+			return fmt.Errorf("config: %w", err)
+		}
+	}
+	env := svcEnv(stdout)
+	in := service.Install{ConfigPath: *configPath, Config: []byte(agent.FormatConfig(cfg)), StateDir: cfg.StateDir}
+	if err := env.Check(); err != nil {
+		return err
+	}
+	if geteuid() != 0 {
+		return needRoot(stdout, "install", args, env.Plan(in))
+	}
+	if in.Executable, err = executable(); err != nil {
+		return err
+	}
+	if in.Executable, err = filepath.EvalSymlinks(in.Executable); err != nil {
+		return err
+	}
+
+	// Reachability check: a warning only (the agent retries forever).
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if jt, err := token.Parse(cfg.JoinToken, token.Join); err == nil {
+		if _, err := client.New(agent.ServerAddr(cfg.Server), jt.Fingerprint, "").Health(ctx); err != nil {
+			fmt.Fprintf(stdout, "warning: main node %s is not reachable now (%v); the agent will keep trying\n", cfg.Server, err)
+		}
+	}
+	fmt.Fprintln(stdout, "Installing the localdns agent:")
+	if err := env.Install(context.Background(), in); err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "\nDone. Check it with:  localdns status\nRemove everything with:  sudo localdns uninstall\n")
+	return nil
+}
+
+func cmdUninstall(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
+	configPath := fs.String("config", agent.DefaultConfigPath, "agent config file")
+	purge := fs.Bool("purge", false, "also delete the config and the agent state (node identity)")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 1 || (len(pos) == 1 && pos[0] != "agent") {
+		return usageError("usage: localdns uninstall [--purge]")
+	}
+	if geteuid() != 0 {
+		plan := []string{"stop and remove the localdns agent service", "undo every DNS change in applied.json", "deregister this node from the main node (best effort)", "remove " + service.BinaryPath + " if install put it there"}
+		if *purge {
+			plan = append(plan, "delete "+*configPath+" and the agent state dir")
+		}
+		return needRoot(stdout, "uninstall", args, plan)
+	}
+	cfg := agent.DefaultConfig()
+	cfgErr := agent.LoadConfigFile(*configPath, &cfg)
+	if cfgErr != nil && !errors.Is(cfgErr, os.ErrNotExist) {
+		fmt.Fprintf(stdout, "warning: %v (using the default state dir %s)\n", cfgErr, cfg.StateDir)
+	}
+	fmt.Fprintln(stdout, "Removing the localdns agent:")
+	err = svcEnv(stdout).Uninstall(context.Background(), service.Uninstall{
+		ConfigPath: *configPath,
+		StateDir:   cfg.StateDir,
+		Purge:      *purge,
+		WaitStopped: func(ctx context.Context) error {
+			return waitAgentStopped(cfg.StateDir, stopWait)
+		},
+		Cleanup: func(ctx context.Context) ([]string, error) {
+			return sysdns.Cleanup(ctx, sysEnv(), cfg.StateDir)
+		},
+		Deregister: func(ctx context.Context) error {
+			if cfgErr != nil {
+				return nil
+			}
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			reg, err := agent.Deregister(ctx, cfg)
+			if reg && err == nil {
+				fmt.Fprintln(stdout, "  - deregistered from the main node")
+			}
+			return err
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("uninstall finished with errors; see docs/TESTING-M4.md for manual cleanup: %w", err)
+	}
+	fmt.Fprintln(stdout, "\nDone.")
+	return nil
+}
+
+// waitAgentStopped waits until the agent's status says it is no longer
+// running (it removes its DNS changes on the way out).
+func waitAgentStopped(stateDir string, limit time.Duration) error {
+	deadline := time.Now().Add(limit)
+	for {
+		st, err := agent.ReadStatus(stateDir)
+		if err != nil || st.Liveness(time.Now()) != agent.Alive {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("agent (pid %d) still running after %v", st.PID, limit)
+		}
+		sleep(200 * time.Millisecond)
+	}
+}
+
+// cmdCleanup is `localdns agent --cleanup`: undo every recorded change.
+func cmdCleanup(cfg agent.Config, args []string, stdout io.Writer) error {
+	if geteuid() != 0 {
+		return needRoot(stdout, "agent", args, []string{"undo every DNS change recorded in " + filepath.Join(cfg.StateDir, sysdns.AppliedFile)})
+	}
+	if st, err := agent.ReadStatus(cfg.StateDir); err == nil && st.Liveness(time.Now()) == agent.Alive {
+		fmt.Fprintf(stdout, "warning: the agent is running (pid %d) and will apply its changes again; stop the service first\n", st.PID)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	done, err := sysdns.Cleanup(ctx, sysEnv(), cfg.StateDir)
+	for _, d := range done {
+		fmt.Fprintf(stdout, "removed %s\n", d)
+	}
+	if err != nil {
+		return err
+	}
+	if len(done) == 0 {
+		fmt.Fprintln(stdout, "nothing to clean up")
+	}
+	return nil
+}

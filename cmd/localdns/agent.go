@@ -9,12 +9,14 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
 
 	"github.com/tiepduong7c9/localdns/internal/agent"
 	"github.com/tiepduong7c9/localdns/internal/dnsserver"
+	"github.com/tiepduong7c9/localdns/internal/sysdns"
 )
 
 // agentConfig builds the agent config: defaults < config file < flags.
@@ -30,7 +32,7 @@ func agentConfig(configPath string, explicit bool) (agent.Config, error) {
 	return cfg, nil
 }
 
-func cmdAgent(args []string, stderr io.Writer) error {
+func cmdAgent(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
 	configPath := fs.String("config", agent.DefaultConfigPath, "config file")
 	stateDir := fs.String("state-dir", "", "state dir (default: platform dir, env LOCALDNS_STATE_DIR)")
@@ -39,6 +41,8 @@ func cmdAgent(args []string, stderr io.Writer) error {
 	name := fs.String("name", "", "requested name (default: hostname)")
 	ip := fs.String("ip", "", "LAN IPv4 to register (default: auto-detect)")
 	listen := fs.String("listen", "", "DNS responder address, loopback IP:port (default: "+agent.DefaultListen()+")")
+	mode := fs.String("mode", "", "OS integration: auto | resolver | hosts | off")
+	cleanup := fs.Bool("cleanup", false, "undo every system DNS change recorded in applied.json, then exit")
 	verbose := fs.Bool("v", false, "debug logging")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
@@ -59,10 +63,14 @@ func cmdAgent(args []string, stderr io.Writer) error {
 		"name":       func() { cfg.Name = *name },
 		"ip":         func() { cfg.IP = *ip },
 		"listen":     func() { cfg.Listen = *listen },
+		"mode":       func() { cfg.Mode = *mode },
 	} {
 		if set[flagName] {
 			apply()
 		}
+	}
+	if *cleanup {
+		return cmdCleanup(cfg, args, stdout)
 	}
 	level := slog.LevelInfo
 	if *verbose {
@@ -73,7 +81,20 @@ func cmdAgent(args []string, stderr io.Writer) error {
 		log.Warn("config file is world-readable but holds the join token; chmod 600 it", "file", *configPath)
 	}
 
-	a, err := agent.New(agent.Options{Config: cfg, Version: version, Log: log, DNS: dnsserver.Factory(log)})
+	// OS integration needs root. An unprivileged run (development) with
+	// mode auto changes nothing system-wide; an explicit mode is an error.
+	var osEnv *sysdns.Env
+	switch {
+	case geteuid() == 0:
+		e := sysEnv()
+		osEnv = &e
+	case cfg.Mode == agent.ModeAuto:
+		log.Warn("not running as root: system DNS is left alone (names answer via `localdns resolve` only); install the service or run with sudo")
+	case cfg.Mode != agent.ModeOff:
+		return fmt.Errorf("mode %s changes system DNS settings and needs root (use mode off or auto for an unprivileged run)", cfg.Mode)
+	}
+
+	a, err := agent.New(agent.Options{Config: cfg, Version: version, Log: log, DNS: dnsserver.Factory(log), OS: osEnv})
 	if err != nil {
 		return err
 	}
@@ -101,6 +122,16 @@ func cmdStatus(args []string, w io.Writer) error {
 	haveAgent := agentErr == nil
 	if haveAgent {
 		printAgentStatus(w, st, time.Now())
+		// A crashed agent leaves its changes; applied.json is the truth.
+		if st.Liveness(time.Now()) != agent.Alive {
+			if ap, err := sysdns.ReadApplied(*stateDir); err == nil && len(ap.Changes) > 0 {
+				fmt.Fprintln(w, "leftover system DNS changes (applied.json):")
+				for _, c := range ap.Changes {
+					fmt.Fprintf(w, "  - %s\n", c)
+				}
+				fmt.Fprintln(w, "  they are reconciled when the agent starts again, or undone by `sudo localdns agent --cleanup`")
+			}
+		}
 	} else if !errors.Is(agentErr, os.ErrNotExist) {
 		fmt.Fprintf(w, "agent: cannot read status in %s: %v\n", *stateDir, agentErr)
 		haveAgent = true
@@ -172,6 +203,33 @@ func printAgentStatus(w io.Writer, st agent.Status, now time.Time) {
 		}
 		fmt.Fprintf(tw, "dns:\t%s udp+tcp, %s — %d queries: %d answered, %d not found, %d refused, %d errors, %d dropped\n",
 			d.Listen, state, d.Queries, d.Answered, d.NXDomain, d.Refused, d.Errors, d.Dropped)
+	}
+	if o := st.OS; o != nil {
+		state := "not applied"
+		switch {
+		case live != agent.Alive && len(o.Changes) == 0:
+			state = "removed (agent not running)"
+		case live != agent.Alive:
+			state = "agent not running; changes left in place: " + strings.Join(o.Changes, ", ")
+		case o.Applied && o.Healthy:
+			state = "applied, healthy"
+		case o.Applied:
+			state = "applied, NOT healthy (see checks)"
+		case o.Error != "":
+			state = "FAILED: " + o.Error
+		}
+		fmt.Fprintf(tw, "os:\t%s (mode %s) — %s\n", o.Backend, o.Mode, state)
+		if live == agent.Alive {
+			for _, c := range o.Checks {
+				mark := "ok  "
+				if !c.OK {
+					mark = "FAIL"
+				}
+				fmt.Fprintf(tw, "\t  %s %s: %s\n", mark, c.Name, c.Detail)
+			}
+		}
+	} else if live == agent.Alive {
+		fmt.Fprintf(tw, "os:\tno system DNS changes (unprivileged run or mode off); use `localdns resolve`\n")
 	}
 	fmt.Fprintf(tw, "state dir:\t%s\n", st.StateDir)
 	tw.Flush()

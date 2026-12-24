@@ -2,7 +2,8 @@
 //
 // M1 implements the main node (`localdns server`) and the admin CLI; M2 the
 // agent (`localdns agent`: register, heartbeat, map sync + cache) and its
-// status; M3 the agent's loopback DNS responder and `localdns resolve`.
+// status; M3 the agent's loopback DNS responder and `localdns resolve`; M4
+// the OS integration and `install` / `uninstall`.
 package main
 
 import (
@@ -30,7 +31,13 @@ Usage:
   localdns server [-config f] [-data-dir d] [-listen addr]   run the main node (foreground)
   localdns server token [--rotate]                           print / rotate the join token
   localdns agent [-config f] [-state-dir d] [-server addr]   run the agent (foreground)
-        [-join-token t] [-name n] [-ip a] [-listen addr] [-v]
+        [-join-token t] [-name n] [-ip a] [-listen addr] [-mode m] [-v]
+  localdns agent --cleanup                                   undo every system DNS change (root)
+  localdns install [agent] --server host[:port] --join-token t [--name n] [--mode m] [--ip a]
+                                                             write agent.conf, install + start the
+                                                             launchd/systemd service (root)
+  localdns uninstall [--purge]                               stop + remove the service and every DNS
+                                                             change; --purge also deletes config/state (root)
 
   localdns status [--state-dir d]                            local agent status, plus the main
                                                              node's status if an admin token is found
@@ -49,10 +56,12 @@ Admin commands talk to the main node's API. Options:
   --admin-token-file f      admin token file (env LOCALDNS_ADMIN_TOKEN holds the token itself)
   --data-dir d              read admin.token from here (default: the server's data dir)
 
-The agent reads /etc/localdns/agent.conf (server, join_token, name, ip, state_dir, …)
-if it exists; flags override it. It changes no system DNS settings in this version.
-Run it as a normal user with -state-dir (or LOCALDNS_STATE_DIR); on Linux the default
-DNS address 127.0.0.153:53 needs root, so use e.g. -listen 127.0.0.153:5335 instead.
+The agent reads /etc/localdns/agent.conf (server, join_token, name, ip, mode, state_dir, …)
+if it exists; flags override it. As root it points the OS resolver at itself (mode auto:
+macOS /etc/resolver + search domain, Linux systemd-resolved, else /etc/hosts) and undoes
+that when it stops. Commands that need root print the exact sudo command; they never run sudo.
+Unprivileged runs (-state-dir or LOCALDNS_STATE_DIR) change nothing system-wide; on Linux the
+default DNS address 127.0.0.153:53 needs root, so use e.g. -listen 127.0.0.153:5335 instead.
 `
 
 func main() {
@@ -74,7 +83,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			err = cmdServer(rest, stderr)
 		}
 	case "agent":
-		err = cmdAgent(rest, stderr)
+		err = cmdAgent(rest, stdout, stderr)
+	case "install":
+		err = cmdInstall(rest, stdout)
+	case "uninstall":
+		err = cmdUninstall(rest, stdout)
 	case "status":
 		err = cmdStatus(rest, stdout)
 	case "resolve":

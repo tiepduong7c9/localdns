@@ -312,9 +312,9 @@ type Uninstall struct {
 	StateDir   string // logical
 	Purge      bool   // also delete the config and the state dir
 
-	WaitStopped func(ctx context.Context) error            // after the service stop
+	WaitStopped func(ctx context.Context) error             // after the service stop
 	Cleanup     func(ctx context.Context) ([]string, error) // undo applied.json
-	Deregister  func(ctx context.Context) error            // best effort
+	Deregister  func(ctx context.Context) error             // best effort
 }
 
 // Agent state files, deleted on --purge.

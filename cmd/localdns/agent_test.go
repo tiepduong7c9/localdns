@@ -21,6 +21,14 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	os.Setenv("LOCALDNS_STATE_DIR", dir)
+	// Never touch the real system, even if the tests run as root: system
+	// paths go to a temp root, commands to a recorder, and the process
+	// looks unprivileged unless a test says otherwise.
+	sysRoot = filepath.Join(dir, "root")
+	os.MkdirAll(filepath.Join(sysRoot, "etc"), 0o755)
+	os.MkdirAll(filepath.Join(sysRoot, "run/systemd/system"), 0o755)
+	sysRunner = &cmdRecorder{}
+	geteuid = func() int { return 1000 }
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
