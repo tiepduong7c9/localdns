@@ -73,6 +73,10 @@ type Options struct {
 	IPSource IPSource               // default FixedIPSource(Config.IP) or DialIPSource
 	Hostname func() (string, error) // default os.Hostname
 
+	// DNS creates the local DNS responder (M3). nil = no responder (tests
+	// of the sync logic). `localdns agent` passes dnsserver.Factory.
+	DNS DNSFactory
+
 	IPCheckInterval time.Duration // default 5s
 	MapWait         time.Duration // long-poll wait, default 55s
 	MinBackoff      time.Duration // default 1s
@@ -121,6 +125,7 @@ type Agent struct {
 	log   *slog.Logger
 	fp    []byte // pinned server certificate fingerprint (from the join token)
 	table *Table
+	dns   DNSService // nil without Options.DNS
 
 	statePath, cachePath, statusPath string
 
@@ -194,6 +199,21 @@ func New(opts Options) (*Agent, error) {
 	case !errors.Is(err, os.ErrNotExist):
 		a.log.Warn("ignoring unreadable map cache", "err", err)
 	}
+
+	// The responder binds last, after the cache is loaded: names answer
+	// offline from the first query, and a bind failure is a startup error.
+	if opts.DNS != nil {
+		listen := cfg.Listen
+		if listen == "" {
+			listen = DefaultListen()
+		}
+		d, err := opts.DNS(listen, a.table)
+		if err != nil {
+			return nil, err
+		}
+		a.dns = d
+		a.status.DNS = &DNSStatus{Listen: listen}
+	}
 	return a, nil
 }
 
@@ -223,6 +243,23 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.writeStatus()
 		a.log.Info("localdns agent stopped")
 	}()
+	if a.dns != nil {
+		// Deferred after the status write above, so it runs first: the final
+		// status.json shows the responder down.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if err := a.dns.Serve(ctx); err != nil {
+				a.log.Error("DNS responder failed; names no longer answer over DNS", "err", err)
+				a.writeStatus()
+			}
+		}()
+		defer func() {
+			a.dns.Close()
+			<-done
+		}()
+		a.log.Info("DNS responder listening", "addr", a.dns.Status().Listen, "suffix", a.table.Snapshot().Suffix)
+	}
 
 	addr, err := a.locate(ctx)
 	if err != nil {
@@ -640,6 +677,10 @@ func (a *Agent) Status() Status {
 	}
 	st.Suffix = snap.Suffix
 	st.MapEpoch, st.MapVersion, st.Records = snap.Epoch, snap.Version, len(snap.Records)
+	if a.dns != nil {
+		d := a.dns.Status()
+		st.DNS = &d
+	}
 	st.Warnings = nil
 	for _, w := range []string{a.nameWarn, a.ipWarn, a.suffixWarn} {
 		if w != "" {

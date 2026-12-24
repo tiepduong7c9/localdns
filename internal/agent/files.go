@@ -133,6 +133,8 @@ type Status struct {
 	LastSync   time.Time `json:"last_sync,omitzero"` // last map received from the server
 	FromCache  bool      `json:"from_cache"`         // serving the on-disk cache; no map from the server yet in this run
 
+	DNS *DNSStatus `json:"dns,omitempty"` // local DNS responder; nil if the agent runs without one
+
 	Warnings []string `json:"warnings,omitempty"`
 }
 

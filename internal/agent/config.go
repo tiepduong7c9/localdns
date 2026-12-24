@@ -33,7 +33,7 @@ type Config struct {
 	Name            string        // requested name; empty = normalised hostname
 	Suffix          string        // expected suffix; the server's value wins
 	Mode            string        // auto | resolver | hosts (M3/M4)
-	Listen          string        // DNS responder address (M3); empty = platform default
+	Listen          string        // DNS responder address, loopback IP:port; empty = DefaultListen()
 	Heartbeat       time.Duration // 0 = interval told by the server (30s); capped at the server's value
 	KeepHostsOnStop bool          // hosts mode (M3/M4)
 	StateDir        string        // agent.json, map.json, status.json
@@ -106,6 +106,11 @@ func (c *Config) Validate() error {
 	case ModeAuto, ModeResolver, ModeHosts:
 	default:
 		return fmt.Errorf("mode: %q is not auto, resolver or hosts", c.Mode)
+	}
+	if c.Listen != "" {
+		if err := ValidateListen(c.Listen); err != nil {
+			return err
+		}
 	}
 	if c.Heartbeat != 0 && c.Heartbeat < time.Second {
 		return errors.New("heartbeat must be at least 1s")
