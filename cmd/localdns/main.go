@@ -1,7 +1,8 @@
 // Command localdns: stable LAN names without a cloud.
 //
 // M1 implements the main node (`localdns server`) and the admin CLI; M2 the
-// agent (`localdns agent`: register, heartbeat, map sync + cache) and its status.
+// agent (`localdns agent`: register, heartbeat, map sync + cache) and its
+// status; M3 the agent's loopback DNS responder and `localdns resolve`.
 package main
 
 import (
@@ -29,10 +30,12 @@ Usage:
   localdns server [-config f] [-data-dir d] [-listen addr]   run the main node (foreground)
   localdns server token [--rotate]                           print / rotate the join token
   localdns agent [-config f] [-state-dir d] [-server addr]   run the agent (foreground)
-        [-join-token t] [-name n] [-ip a] [-v]
+        [-join-token t] [-name n] [-ip a] [-listen addr] [-v]
 
   localdns status [--state-dir d]                            local agent status, plus the main
                                                              node's status if an admin token is found
+  localdns resolve <name> [--type A] [--tcp] [--dns addr]    ask the agent's DNS responder directly
+                                                             (bare names get the suffix: test-vm1 → test-vm1.lan)
   localdns names ls                                          list all names (auto + manual)
   localdns names add <name> <ip> [--comment c] [--force]     add or replace a custom name
   localdns names rm <name>                                   remove a custom name
@@ -47,8 +50,9 @@ Admin commands talk to the main node's API. Options:
   --data-dir d              read admin.token from here (default: the server's data dir)
 
 The agent reads /etc/localdns/agent.conf (server, join_token, name, ip, state_dir, …)
-if it exists; flags override it. It needs no root in this version: use -state-dir
-(or LOCALDNS_STATE_DIR) to run it from a normal user.
+if it exists; flags override it. It changes no system DNS settings in this version.
+Run it as a normal user with -state-dir (or LOCALDNS_STATE_DIR); on Linux the default
+DNS address 127.0.0.153:53 needs root, so use e.g. -listen 127.0.0.153:5335 instead.
 `
 
 func main() {
@@ -73,6 +77,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdAgent(rest, stderr)
 	case "status":
 		err = cmdStatus(rest, stdout)
+	case "resolve":
+		err = cmdResolve(rest, stdout)
 	case "names":
 		err = cmdNames(rest, stdout)
 	case "nodes":

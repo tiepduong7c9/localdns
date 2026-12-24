@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tiepduong7c9/localdns/internal/agent"
+	"github.com/tiepduong7c9/localdns/internal/dnsserver"
 	"github.com/tiepduong7c9/localdns/internal/server"
 )
 
@@ -34,10 +35,12 @@ func TestCLIAgentStatus(t *testing.T) {
 	stateDir := t.TempDir()
 	cfg := agent.DefaultConfig()
 	cfg.Server, cfg.JoinToken, cfg.StateDir = addr, join.String(), stateDir
+	cfg.Listen = "127.0.0.1:0"
 	a, err := agent.New(agent.Options{
 		Config:   cfg,
 		IPSource: agent.FixedIPSource(netip.MustParseAddr("192.168.1.11")),
 		Hostname: func() (string, error) { return "alpha", nil },
+		DNS:      dnsserver.Factory(nil),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +73,39 @@ func TestCLIAgentStatus(t *testing.T) {
 		t.Errorf("code %d: %s", code, errOut)
 	}
 
+	if !strings.Contains(out, "dns:") || !strings.Contains(out, "udp+tcp, up") {
+		t.Errorf("status lacks the DNS line:\n%s", out)
+	}
+
+	// resolve finds the responder through status.json and expands bare names.
+	out, errOut, code = runCLI(t, "resolve", "alpha", "--state-dir", stateDir)
+	if code != 0 || !strings.Contains(out, "alpha.lan.\t10\tIN\tA\t192.168.1.11") || !strings.Contains(out, "/udp") {
+		t.Errorf("resolve alpha: code %d err %q\n%s", code, errOut, out)
+	}
+	out, _, code = runCLI(t, "resolve", "ALPHA.lan.", "--tcp", "--state-dir", stateDir)
+	if code != 0 || !strings.Contains(out, "192.168.1.11") || !strings.Contains(out, "/tcp") {
+		t.Errorf("resolve --tcp: code %d\n%s", code, out)
+	}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"nope"}, "NXDOMAIN"},
+		{[]string{"alpha", "--type", "AAAA"}, "no AAAA record"},
+		{[]string{"example.com."}, "REFUSED"},
+		{[]string{"alpha", "--type", "BOGUS"}, "unknown type"},
+		{[]string{"alpha", "--dns", "127.0.0.1:1"}, "is the agent running"},
+	} {
+		_, errOut, code := runCLI(t, append(append([]string{"resolve"}, tc.args...), "--state-dir", stateDir)...)
+		if code == 0 || !strings.Contains(errOut, tc.want) {
+			t.Errorf("resolve %v: code %d, err %q (want %q)", tc.args, code, errOut, tc.want)
+		}
+	}
+	out, _, code = runCLI(t, "resolve", "lan.", "--type", "soa", "--state-dir", stateDir)
+	if code != 0 || !strings.Contains(out, "SOA\tlocalhost. hostmaster.lan.") {
+		t.Errorf("resolve SOA: code %d\n%s", code, out)
+	}
+
 	// Agent machine without an admin token: agent section only, success.
 	out, errOut, code = runCLI(t, "status", "--state-dir", stateDir, "--data-dir", t.TempDir())
 	if code != 0 || !strings.Contains(out, "alpha.lan") || strings.Contains(out, "nodes:") {
@@ -79,7 +115,7 @@ func TestCLIAgentStatus(t *testing.T) {
 	cancel()
 	<-done
 	out, _, _ = runCLI(t, "status", "--state-dir", stateDir, "--data-dir", t.TempDir())
-	if !strings.Contains(out, "stopped") {
+	if !strings.Contains(out, "stopped") || !strings.Contains(out, "udp+tcp, down") {
 		t.Errorf("after stop:\n%s", out)
 	}
 }

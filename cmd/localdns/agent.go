@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tiepduong7c9/localdns/internal/agent"
+	"github.com/tiepduong7c9/localdns/internal/dnsserver"
 )
 
 // agentConfig builds the agent config: defaults < config file < flags.
@@ -37,6 +38,7 @@ func cmdAgent(args []string, stderr io.Writer) error {
 	joinToken := fs.String("join-token", "", "join token (prefer the config file: flags are visible in ps)")
 	name := fs.String("name", "", "requested name (default: hostname)")
 	ip := fs.String("ip", "", "LAN IPv4 to register (default: auto-detect)")
+	listen := fs.String("listen", "", "DNS responder address, loopback IP:port (default: "+agent.DefaultListen()+")")
 	verbose := fs.Bool("v", false, "debug logging")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
@@ -56,6 +58,7 @@ func cmdAgent(args []string, stderr io.Writer) error {
 		"join-token": func() { cfg.JoinToken = *joinToken },
 		"name":       func() { cfg.Name = *name },
 		"ip":         func() { cfg.IP = *ip },
+		"listen":     func() { cfg.Listen = *listen },
 	} {
 		if set[flagName] {
 			apply()
@@ -70,7 +73,7 @@ func cmdAgent(args []string, stderr io.Writer) error {
 		log.Warn("config file is world-readable but holds the join token; chmod 600 it", "file", *configPath)
 	}
 
-	a, err := agent.New(agent.Options{Config: cfg, Version: version, Log: log})
+	a, err := agent.New(agent.Options{Config: cfg, Version: version, Log: log, DNS: dnsserver.Factory(log)})
 	if err != nil {
 		return err
 	}
@@ -159,6 +162,17 @@ func printAgentStatus(w io.Writer, st agent.Status, now time.Time) {
 		sync += ", serving the on-disk cache"
 	}
 	fmt.Fprintf(tw, "map:\tversion %d, %d records, suffix .%s, %s\n", st.MapVersion, st.Records, st.Suffix, sync)
+	if d := st.DNS; d != nil {
+		state := "down"
+		if d.Up && live == agent.Alive {
+			state = "up"
+		}
+		if d.Error != "" {
+			state += " (" + d.Error + ")"
+		}
+		fmt.Fprintf(tw, "dns:\t%s udp+tcp, %s — %d queries: %d answered, %d not found, %d refused, %d errors, %d dropped\n",
+			d.Listen, state, d.Queries, d.Answered, d.NXDomain, d.Refused, d.Errors, d.Dropped)
+	}
 	fmt.Fprintf(tw, "state dir:\t%s\n", st.StateDir)
 	tw.Flush()
 	if len(st.Warnings) > 0 {
