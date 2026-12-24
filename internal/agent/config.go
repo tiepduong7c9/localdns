@@ -8,22 +8,25 @@ import (
 	"os"
 	"runtime"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tiepduong7c9/localdns/internal/api"
 	"github.com/tiepduong7c9/localdns/internal/config"
 	"github.com/tiepduong7c9/localdns/internal/names"
+	"github.com/tiepduong7c9/localdns/internal/sysdns"
 	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 // DefaultConfigPath is where `localdns agent` looks for its config file.
 const DefaultConfigPath = "/etc/localdns/agent.conf"
 
-// Modes (DESIGN.md §9). Accepted and validated in M2; used from M3/M4 on.
+// Modes (DESIGN.md §9): how the agent hooks into the OS resolver (M4).
 const (
-	ModeAuto     = "auto"
-	ModeResolver = "resolver"
-	ModeHosts    = "hosts"
+	ModeAuto     = sysdns.ModeAuto     // resolver where supported, else hosts
+	ModeResolver = sysdns.ModeResolver // macOS /etc/resolver + search domain; Linux systemd-resolved
+	ModeHosts    = sysdns.ModeHosts    // managed block in /etc/hosts
+	ModeOff      = sysdns.ModeOff      // no system changes (development, tests)
 )
 
 // Config is the agent configuration (agent.conf).
@@ -32,10 +35,10 @@ type Config struct {
 	JoinToken       string        // ldj1-… (required; pins the server certificate)
 	Name            string        // requested name; empty = normalised hostname
 	Suffix          string        // expected suffix; the server's value wins
-	Mode            string        // auto | resolver | hosts (M3/M4)
+	Mode            string        // auto | resolver | hosts | off (OS integration, M4)
 	Listen          string        // DNS responder address, loopback IP:port; empty = DefaultListen()
 	Heartbeat       time.Duration // 0 = interval told by the server (30s); capped at the server's value
-	KeepHostsOnStop bool          // hosts mode (M3/M4)
+	KeepHostsOnStop bool          // hosts mode: leave the block in /etc/hosts on a clean stop
 	StateDir        string        // agent.json, map.json, status.json
 	IP              string        // fixed LAN IPv4 to register; empty = auto-detect
 }
@@ -80,6 +83,35 @@ func LoadConfigFile(path string, c *Config) error {
 	return nil
 }
 
+// FormatConfig renders c as an agent.conf file (`localdns install`).
+// Optional keys are written only when set; LoadConfigFile reads it back.
+func FormatConfig(c Config) string {
+	var b strings.Builder
+	b.WriteString("# localdns agent configuration (written by `localdns install`; keep it 0600: it holds the join token)\n")
+	kv := func(k, v string) { fmt.Fprintf(&b, "%-18s = %s\n", k, strconv.Quote(v)) }
+	kv("server", c.Server)
+	kv("join_token", c.JoinToken)
+	kv("suffix", c.Suffix)
+	kv("mode", c.Mode)
+	if c.Name != "" {
+		kv("name", c.Name)
+	}
+	if c.Listen != "" {
+		kv("listen", c.Listen)
+	}
+	if c.IP != "" {
+		kv("ip", c.IP)
+	}
+	if c.Heartbeat > 0 {
+		fmt.Fprintf(&b, "%-18s = %s\n", "heartbeat", c.Heartbeat)
+	}
+	if c.StateDir != "" && c.StateDir != DefaultStateDir() {
+		kv("state_dir", c.StateDir)
+	}
+	fmt.Fprintf(&b, "%-18s = %t\n", "keep_hosts_on_stop", c.KeepHostsOnStop)
+	return b.String()
+}
+
 // ErrNoServer is returned while discovery (M5) does not exist yet.
 var ErrNoServer = errors.New("server is not set (automatic discovery arrives in M5); set server = \"<main-node-ip>:7053\"")
 
@@ -103,9 +135,9 @@ func (c *Config) Validate() error {
 		}
 	}
 	switch c.Mode {
-	case ModeAuto, ModeResolver, ModeHosts:
+	case ModeAuto, ModeResolver, ModeHosts, ModeOff:
 	default:
-		return fmt.Errorf("mode: %q is not auto, resolver or hosts", c.Mode)
+		return fmt.Errorf("mode: %q is not auto, resolver, hosts or off", c.Mode)
 	}
 	if c.Listen != "" {
 		if err := ValidateListen(c.Listen); err != nil {

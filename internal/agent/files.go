@@ -11,6 +11,7 @@ import (
 
 	"github.com/tiepduong7c9/localdns/internal/api"
 	"github.com/tiepduong7c9/localdns/internal/fsutil"
+	"github.com/tiepduong7c9/localdns/internal/sysdns"
 )
 
 // Files in the agent state dir.
@@ -133,7 +134,8 @@ type Status struct {
 	LastSync   time.Time `json:"last_sync,omitzero"` // last map received from the server
 	FromCache  bool      `json:"from_cache"`         // serving the on-disk cache; no map from the server yet in this run
 
-	DNS *DNSStatus `json:"dns,omitempty"` // local DNS responder; nil if the agent runs without one
+	DNS *DNSStatus     `json:"dns,omitempty"` // local DNS responder; nil if the agent runs without one
+	OS  *sysdns.Status `json:"os,omitempty"`  // OS integration (M4); nil if the agent makes no system changes
 
 	Warnings []string `json:"warnings,omitempty"`
 }

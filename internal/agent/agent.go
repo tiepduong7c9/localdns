@@ -20,6 +20,7 @@ import (
 
 	"github.com/tiepduong7c9/localdns/internal/api"
 	"github.com/tiepduong7c9/localdns/internal/client"
+	"github.com/tiepduong7c9/localdns/internal/sysdns"
 	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
@@ -77,7 +78,13 @@ type Options struct {
 	// of the sync logic). `localdns agent` passes dnsserver.Factory.
 	DNS DNSFactory
 
+	// OS is where the OS integration acts (DESIGN.md §9: resolver config or
+	// hosts file, recorded in applied.json). nil = no system changes at all
+	// (tests of the sync logic, unprivileged development runs).
+	OS *sysdns.Env
+
 	IPCheckInterval time.Duration // default 5s
+	OSCheckInterval time.Duration // re-check/re-apply the OS integration, default 30s
 	MapWait         time.Duration // long-poll wait, default 55s
 	MinBackoff      time.Duration // default 1s
 	MaxBackoff      time.Duration // default 30s
@@ -110,6 +117,7 @@ func (o *Options) setDefaults() {
 		}
 	}
 	def(&o.IPCheckInterval, 5*time.Second)
+	def(&o.OSCheckInterval, 30*time.Second)
 	def(&o.MapWait, 55*time.Second)
 	def(&o.MinBackoff, time.Second)
 	def(&o.MaxBackoff, 30*time.Second)
@@ -125,7 +133,8 @@ type Agent struct {
 	log   *slog.Logger
 	fp    []byte // pinned server certificate fingerprint (from the join token)
 	table *Table
-	dns   DNSService // nil without Options.DNS
+	dns   DNSService      // nil without Options.DNS
+	sys   *sysdns.Manager // OS integration; nil without Options.OS
 
 	statePath, cachePath, statusPath string
 
@@ -178,13 +187,14 @@ func New(opts Options) (*Agent, error) {
 		ready:      make(chan struct{}),
 		hbInterval: a0(cfg.Heartbeat, defaultHeartbeat),
 	}
+	// Nothing is created on disk until everything that can fail has been
+	// checked (responder bind, OS integration settings): a failed first
+	// start leaves no new identity behind.
 	st, err := loadState(a.statePath)
+	newIdentity := errors.Is(err, os.ErrNotExist)
 	switch {
-	case errors.Is(err, os.ErrNotExist):
+	case newIdentity:
 		st = persisted{Format: stateFormat, NodeID: newNodeID()}
-		if err := saveState(a.statePath, st); err != nil {
-			return nil, err
-		}
 	case err != nil:
 		return nil, err
 	}
@@ -201,21 +211,54 @@ func New(opts Options) (*Agent, error) {
 		a.log.Warn("ignoring unreadable map cache", "err", err)
 	}
 
-	// The responder binds last, after the cache is loaded: names answer
-	// offline from the first query, and a bind failure is a startup error.
+	// The responder binds after the cache is loaded: names answer offline
+	// from the first query, and a bind failure is a startup error.
+	listen := cfg.Listen
+	if listen == "" {
+		listen = DefaultListen()
+	}
 	if opts.DNS != nil {
-		listen := cfg.Listen
-		if listen == "" {
-			listen = DefaultListen()
-		}
 		d, err := opts.DNS(listen, a.table)
 		if err != nil {
 			return nil, err
 		}
 		a.dns = d
 		a.status.DNS = &DNSStatus{Listen: listen}
+		if l := d.Status().Listen; l != "" {
+			listen = l // the bound address (port 0 in tests)
+		}
+	}
+	if opts.OS != nil {
+		ap, err := netip.ParseAddrPort(listen)
+		if err != nil {
+			a.closeDNS()
+			return nil, fmt.Errorf("listen: %w", err)
+		}
+		env := *opts.OS
+		if env.Log == nil {
+			env.Log = a.log
+		}
+		a.sys, err = sysdns.NewManager(env, sysdns.Settings{
+			Mode: cfg.Mode, Listen: ap, KeepHostsOnStop: cfg.KeepHostsOnStop, StateDir: cfg.StateDir,
+		})
+		if err != nil {
+			a.closeDNS()
+			return nil, err
+		}
+	}
+	if newIdentity {
+		if err := saveState(a.statePath, st); err != nil {
+			a.closeDNS()
+			return nil, err
+		}
 	}
 	return a, nil
+}
+
+func (a *Agent) closeDNS() {
+	if a.dns != nil {
+		a.dns.Close()
+	}
 }
 
 func a0(d, def time.Duration) time.Duration {
@@ -261,6 +304,23 @@ func (a *Agent) Run(ctx context.Context) error {
 		}()
 		a.log.Info("DNS responder listening", "addr", a.dns.Status().Listen, "suffix", a.table.Snapshot().Suffix)
 	}
+	if a.sys != nil {
+		// Applied once the responder serves (so the OS never points at a dead
+		// port) and removed before it closes (deferred later, so runs first).
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			a.osLoop(ctx)
+		}()
+		defer func() {
+			<-done
+			sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			if err := a.sys.Stop(sctx); err != nil {
+				a.log.Error("removing system DNS changes", "err", err, "hint", "run `localdns agent --cleanup` as root")
+			}
+		}()
+	}
 
 	addr, err := a.locate(ctx)
 	if err != nil {
@@ -290,6 +350,64 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.controlLoop(ctx)
 	<-done
 	return nil
+}
+
+// osLoop applies the OS integration at start (reconciling leftovers of a
+// crashed run), after every name-table change (hosts mode rewrites its
+// block; a suffix change moves the resolver config) and every
+// OSCheckInterval (re-applies what was removed behind the agent's back).
+func (a *Agent) osLoop(ctx context.Context) {
+	a.log.Info("OS integration", "mode", a.cfg.Mode, "backend", a.sys.Backend())
+	lastErr := ""
+	lastHealthy := true
+	for {
+		snap, changed := a.table.Watch()
+		err := a.sys.Apply(ctx, desired(snap))
+		if ctx.Err() != nil {
+			return
+		}
+		msg := ""
+		if err != nil {
+			msg = err.Error()
+		}
+		if msg != lastErr {
+			if err != nil {
+				a.log.Error("OS integration failed; names may not resolve system-wide", "err", err)
+			} else if lastErr != "" {
+				a.log.Info("OS integration applied")
+			}
+		}
+		st := a.sys.Status()
+		if st.Healthy != lastHealthy && err == nil {
+			for _, c := range st.Checks {
+				if !c.OK {
+					a.log.Warn("OS integration check failed", "check", c.Name, "detail", c.Detail)
+				}
+			}
+		}
+		lastErr, lastHealthy = msg, st.Healthy
+		a.writeStatus()
+
+		t := time.NewTimer(a.opts.OSCheckInterval)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-changed:
+			t.Stop()
+			sleepCtx(ctx, 200*time.Millisecond) // batch bursts of changes
+		case <-t.C:
+		}
+	}
+}
+
+// desired turns a name-table snapshot into what the OS should point at.
+func desired(s *Snapshot) sysdns.Desired {
+	d := sysdns.Desired{Suffix: s.Suffix, Hosts: make([]sysdns.Host, 0, len(s.Records))}
+	for _, r := range s.Records {
+		d.Hosts = append(d.Hosts, sysdns.Host{Name: r.Name, IP: r.IP})
+	}
+	return d
 }
 
 // locate asks the Locator for the server address, retrying with backoff.
@@ -681,6 +799,10 @@ func (a *Agent) Status() Status {
 	if a.dns != nil {
 		d := a.dns.Status()
 		st.DNS = &d
+	}
+	if a.sys != nil {
+		o := a.sys.Status()
+		st.OS = &o
 	}
 	st.Warnings = nil
 	for _, w := range []string{a.nameWarn, a.ipWarn, a.suffixWarn} {
