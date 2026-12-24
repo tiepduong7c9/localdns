@@ -518,6 +518,11 @@ func (a *Agent) heartbeat(ctx context.Context, node *client.Client) error {
 	a.reported = ip
 	a.nameWarn = res.Warning
 	a.setNameLocked(res.Name)
+	if res.Warning == "" && a.st.Preferred != a.st.Name {
+		// No warning means name == preferred (an admin rename sets both).
+		a.st.Preferred = a.st.Name
+		a.saveStateLocked()
+	}
 	a.mu.Unlock()
 	a.ok()
 	return nil
