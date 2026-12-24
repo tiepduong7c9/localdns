@@ -94,12 +94,14 @@ func cmdAgent(args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("mode %s changes system DNS settings and needs root (use mode off or auto for an unprivileged run)", cfg.Mode)
 	}
 
+	// Catch SIGTERM before anything starts: a stop during startup still
+	// runs Run's cleanup instead of killing the process mid-way.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	a, err := agent.New(agent.Options{Config: cfg, Version: version, Log: log, DNS: dnsserver.Factory(log), OS: osEnv})
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	return a.Run(ctx)
 }
 
