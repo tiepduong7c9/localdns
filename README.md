@@ -9,14 +9,14 @@ ssh root@test-vm1.lan    # full name
 open http://plex.lan     # custom name defined by the admin
 ```
 
-**Status:** M1–M3 done — the main node (`localdns server`: registry, HTTPS
+**Status:** M1–M4 done — the main node (`localdns server`: registry, HTTPS
 API, tokens, admin CLI, Docker image), the agent (`localdns agent`: joins,
 registers its hostname and LAN IP, heartbeats, follows IP changes, keeps the
-name map in sync and cached on disk, `localdns status`) and the agent's DNS
-responder on loopback (`localdns resolve`). OS integration and discovery come
-in M4–M5: until then the OS does not send lookups to the responder, so `ssh
-test-vm1` does not work yet; query it with `localdns resolve` or `dig`. See
-[docs/DESIGN.md](docs/DESIGN.md).
+name map in sync and cached on disk, `localdns status`), the agent's DNS
+responder on loopback (`localdns resolve`) and the OS integration with
+`localdns install` / `uninstall` (M4: macOS and Linux). Discovery (no `server`
+needed) comes in M5. See [docs/DESIGN.md](docs/DESIGN.md); the macOS
+real-machine test is in [docs/TESTING-M4.md](docs/TESTING-M4.md).
 
 ## How it works
 
@@ -41,6 +41,41 @@ go build -o localdns ./cmd/localdns
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o localdns-linux-amd64 ./cmd/localdns
 ```
 
+All OS-integration tests run against a temp directory and a fake command
+runner; nothing touches the machine's DNS. `scripts/e2e-linux-hosts.sh` runs a
+real agent in hosts mode inside a throwaway Docker container (see its header).
+
+## Install the agent on a machine (macOS, Linux with systemd)
+
+```
+sudo ./localdns install --server 192.168.1.10 --join-token "ldj1-…"   # token: `localdns server token` on the main node
+localdns status                                                     # os: … applied, healthy
+ping test-vm1.lan; ssh root@test-vm1
+sudo localdns uninstall            # stop, undo every change; --purge also deletes config + node identity
+```
+
+`install` writes `/etc/localdns/agent.conf` (0600), copies the binary to
+`/usr/local/bin/localdns`, installs a launchd daemon
+(`/Library/LaunchDaemons/localdns.agent.plist`, log `/var/log/localdns.log`) or a
+systemd unit (`localdns-agent.service`) and starts it. Run without root, it and
+`uninstall` / `agent --cleanup` only print what they would change and the exact
+`sudo` command; they never call sudo themselves.
+
+The running agent (as root) points the OS at its responder — `mode = auto`:
+
+| System | What the agent changes (removed again on stop) |
+|---|---|
+| macOS | `/etc/resolver/lan` (→ 127.0.0.1 port 5335) + dynamic-store key `State:/Network/Service/localdns/DNS` (search domain `lan`, in memory only) |
+| Linux + systemd-resolved | `/etc/systemd/resolved.conf.d/localdns.conf` (`DNS=127.0.0.153`, `Domains=lan`), then reloads resolved |
+| other Linux (`mode = hosts`) | a `# BEGIN localdns … # END localdns` block in `/etc/hosts`, kept in sync with the map |
+
+Every change is recorded in `applied.json` in the state dir before it is made,
+so a crashed agent's leftovers are cleaned up on the next start, by
+`sudo localdns agent --cleanup`, or by `uninstall`. Files localdns did not write
+(no `# managed by localdns` first line) are never changed or deleted. In hosts
+mode the block is removed on a clean stop and kept after a crash
+(`keep_hosts_on_stop = true` keeps it on stop too). `mode = off` changes nothing.
+
 ## Run the main node locally (try it out)
 
 ```
@@ -51,7 +86,8 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o localdns-linux-amd64 ./cmd/loc
 ./localdns server token --data-dir ./data     # join token for agents (keep it secret)
 ```
 
-Then run an agent against it, unprivileged, with its own state dir. On the
+Then run an agent against it, unprivileged, with its own state dir (an
+unprivileged agent never changes system DNS; it says so in its log and status). On the
 same machine as the server the detected IP would be loopback (rejected), so
 pin a LAN-style IP with `-ip`. The DNS responder listens on `127.0.0.1:5335`
 on macOS and `127.0.0.153:53` on Linux (port 53 needs root, so pass e.g.

@@ -2,8 +2,10 @@
 
 Status: **accepted** (2026-12-24). Open questions resolved (§16).
 M1 (main node: registry, API, tokens, admin CLI, Docker image), M2 (agent:
-register, heartbeat, IP watch, map sync, offline cache, `status`) and M3 (agent's
-loopback DNS responder, `localdns resolve`) are implemented.
+register, heartbeat, IP watch, map sync, offline cache, `status`), M3 (agent's
+loopback DNS responder, `localdns resolve`) and M4 (OS integration, `install` /
+`uninstall`; §9.7) are implemented. M4 still needs the user's real-macOS check
+(docs/TESTING-M4.md).
 
 localdns gives every machine on a home/office LAN a stable name that resolves
 through DNS, like Tailscale MagicDNS but with no cloud and no tunnel:
@@ -498,7 +500,7 @@ A managed block in the hosts file, rewritten on every map change:
 
 ### 9.6 Install, stop, uninstall
 
-- `localdns install agent|server` writes the config, copies the binary to
+- `localdns install agent` writes the config, copies the binary to
   `/usr/local/bin`, installs the launchd plist / systemd unit and starts it.
   It needs root: if not root, it prints exactly what it will change and asks the
   user to re-run with `sudo` (it never calls sudo itself).
@@ -512,6 +514,104 @@ A managed block in the hosts file, rewritten on every map change:
   deregister from the server (`DELETE /v1/nodes/self`, best effort), remove unit
   files, binary and state dir (asks before deleting state).
 
+### 9.7 Implementation (M4)
+
+- **Package** `internal/sysdns`. `Manager` (one per agent run) selects a backend
+  from `mode` and the machine, and offers `Apply(desired)` / `Stop` / `Status`;
+  `sysdns.Cleanup(stateDir)` undoes everything recorded (used by `agent --cleanup`
+  and `uninstall`). Every path is joined with `Env.Root` and every command runs
+  through `Env.Run`, so tests use a temp dir and a fake runner that simulates
+  `scutil`, `systemctl` and `resolvectl`.
+- **Backends** (`mode` → backend): `off` → nothing; `hosts` → hosts block;
+  `resolver`/`auto` on macOS → `macos-resolver`; on Linux → `systemd-resolved` if
+  `/etc/resolv.conf` links to `…/systemd/resolve/stub-resolv.conf` (or is a copy
+  naming `127.0.0.53`), else `auto` → `hosts` and `resolver` → error (editing
+  resolv.conf directly, §9.3 opt-in, is not implemented). Other OSes: error.
+- **Changes** are typed: `dir` (a directory we created; removed only if empty),
+  `file` (removed only if its first line is still `# managed by localdns`; an
+  existing file without it is never taken over — e.g. a user's own
+  `/etc/resolver/lan` makes Apply fail with an explanation), `hosts` (the block),
+  `scutil` (dynamic-store key). Each carries a hook run once per batch after it
+  changes: `flush-mdns` (`dscacheutil -flushcache; killall -HUP mDNSResponder`) or
+  `reload-resolved` (`systemctl reload-or-restart systemd-resolved`).
+- **applied.json** (`<statedir>`, 0644): `{format, backend, updated, changes:[{kind,
+  path|key, hook}]}`. A change is recorded *before* it is made (write-ahead; if the
+  record cannot be written, nothing is changed) and dropped after it is undone;
+  the file is deleted when empty. `Apply` first undoes recorded changes that are
+  no longer wanted (crash leftovers, another suffix, another mode), then applies
+  the wanted ones idempotently (unchanged content is not rewritten, so no hook
+  runs), then **verifies**:
+  - macOS: resolver file content; dynamic-store key values (`scutil` "show");
+    `scutil --dns` has a resolver with `domain : <suffix>` and `search domain[n] :
+    <suffix>` (the bare-name check).
+  - resolved: drop-in content; `resolvectl dns` / `resolvectl domain` list our
+    server / suffix under `Global:`. If not (resolved restarted, or crash between
+    write and reload) resolved is reloaded once (at most every 10 min).
+  - hosts: the block equals the wanted lines.
+  The result is `status.json` `os: {mode, backend, applied, healthy, checks[],
+  error, changes[]}`.
+- **Agent wiring**: the OS loop starts once the responder serves and applies at
+  start, after every name-table change (200 ms batching) and every 30 s
+  (re-applies what was removed behind our back). On SIGTERM it runs `Stop` before
+  the responder closes (`keep_hosts_on_stop` keeps the hosts block, still
+  recorded). The signal handler is installed before `agent.New`, so a stop during
+  startup still cleans up. `agent.New` now creates `agent.json` only after the
+  responder bind and the OS-integration setup succeeded (M3 open item).
+- **Root**: as root the agent integrates; unprivileged with `mode = auto` it logs
+  a warning and changes nothing (development runs keep working); an explicit
+  `resolver`/`hosts` without root is an error. New mode `off`.
+- **Files written**:
+  - macOS `/etc/resolver/<suffix>`: `# managed by localdns — …`, `nameserver
+    127.0.0.1`, `port 5335` (from the bound listen address).
+  - macOS dynamic store via `scutil` stdin: `d.init; d.add ServerAddresses *
+    127.0.0.1; d.add ServerPort # 5335; d.add SupplementalMatchDomains * lan;
+    d.add SearchDomains * lan; set State:/Network/Service/localdns/DNS`.
+  - Linux `/etc/systemd/resolved.conf.d/localdns.conf`: `[Resolve] DNS=127.0.0.153`
+    (`ip:port` if the port is not 53) and `Domains=lan`.
+  - hosts block: `# BEGIN localdns (managed — do not edit)` … `# END localdns`, one
+    `ip  name.lan name` line per record (incl. the own name). Rewritten atomically
+    (temp file in the same dir, fsync, rename; symlinks followed, so macOS writes
+    `/private/etc/hosts`; mode and owner kept). Everything outside the block is
+    kept byte for byte; CRLF files get CRLF lines; a missing final newline is
+    added before an appended block; several blocks collapse into the first; a
+    BEGIN without END is an error and the file is left alone.
+- **Service** (`internal/service`, same Root/Runner seams): `localdns install
+  [agent] --server … --join-token … [--name --ip --mode --listen --config]`
+  validates the config (merged over an existing `agent.conf`) before anything
+  else, checks for systemd on Linux, and if not root prints the plan and the
+  exact `sudo …` command (exit 1). As root: writes `agent.conf` (0600), copies
+  the binary to `/usr/local/bin/localdns` (unless it already runs from there),
+  writes `<statedir>/install.json` (what was installed), then
+  - macOS: `/Library/LaunchDaemons/localdns.agent.plist` (label `localdns.agent`,
+    RunAtLoad, KeepAlive, log `/var/log/localdns.log`), `launchctl bootout` (old
+    instance), `enable`, `bootstrap system <plist>` (retried 5× while the old one exits);
+  - Linux: `/etc/systemd/system/localdns-agent.service` (`Restart=on-failure`,
+    after network-online and systemd-resolved), `daemon-reload`, `enable`, `restart`.
+  A server reachability check only warns. Re-running `install` upgrades in place.
+- **`localdns uninstall [--purge]`** (root): stops the service (`launchctl
+  bootout` / `systemctl disable --now`), waits up to 20 s for `status.json` to
+  show the agent gone, runs `sysdns.Cleanup` (crash leftovers, kept hosts block),
+  deregisters (`DELETE /v1/nodes/self`, best effort, 5 s; clears the node key),
+  removes the service file (only if it carries our marker) and the binary (only
+  if `install.json` says install copied it). `--purge` also deletes `agent.conf`,
+  `/etc/localdns` if empty, the agent's own state files and the state dir if
+  nothing else is in it (the server's files in a shared `/var/lib/localdns` stay),
+  and the macOS log. Without `--purge` config and identity stay.
+- **`localdns agent --cleanup`** (root) undoes `applied.json` and warns if the
+  agent is still running. **`localdns status`** shows an `os:` line with backend,
+  mode and state plus one ok/FAIL line per check, and, when the agent is not
+  running, the leftover changes from `applied.json`.
+- **Tests**: hosts-block table tests (empty, no trailing newline, CRLF, existing
+  block, foreign entries, two blocks, unterminated, idempotency), backend
+  selection, apply/stop/idempotency per backend, foreign files, crash
+  reconciliation (suffix and mode change), write-ahead, keep-on-stop + cleanup,
+  agent loopback tests in hosts and macOS mode, plist/unit content,
+  install/uninstall file and command sequences, non-root messages.
+  `scripts/e2e-linux-hosts.sh` runs a real agent as root in an Alpine container
+  (hosts mode: getent for bare/FQDN/multi-label/own names, map change, clean
+  stop restores the file byte for byte, kill -9 keeps the block, status shows the
+  leftovers, `--cleanup` and restart reconcile).
+
 ## 10. Configuration files
 
 Flat `key = value` format (a subset of TOML, parsed with the stdlib), so no
@@ -523,17 +623,18 @@ server      = ""            # "192.168.1.10:7053" (port optional); empty = disco
 join_token  = "ldj1-…"      # required; keep the file 0600 (the agent warns if it is world-readable)
 name        = ""            # empty = normalised hostname
 suffix      = "lan"         # must match server; server's value wins and is logged on mismatch
-mode        = "auto"        # auto | resolver | hosts            (M3/M4; validated, unused in M2)
+mode        = "auto"        # auto | resolver | hosts | off  (§9.7; off = no system changes)
 listen      = ""            # DNS responder, loopback IP:port; empty = platform default (§8)
 heartbeat   = ""            # empty = server's interval (30s); may only be shorter
-keep_hosts_on_stop = false   # true = leave the hosts block in place on a clean stop (M3/M4)
+keep_hosts_on_stop = false   # true = leave the hosts block in place on a clean stop
 state_dir   = ""            # empty = platform default (below); env LOCALDNS_STATE_DIR
 ip          = ""            # fixed LAN IPv4 to register; empty = auto-detect (§6.1)
 ```
 `localdns agent` flags override the file: `-config` (default
 `/etc/localdns/agent.conf`, skipped if absent), `-state-dir`, `-server`,
-`-join-token` (visible in `ps`; prefer the file), `-name`, `-ip`, `-listen`, `-v`.
-In M2/M3 the agent needs **no root**: nothing touches system DNS until M4. The
+`-join-token` (visible in `ps`; prefer the file), `-name`, `-ip`, `-listen`, `-mode`, `-v`.
+From M4 the installed agent runs as root and changes system DNS (§9.7); an
+unprivileged run with `mode = auto` changes nothing system-wide. The
 default state dirs are root-owned, so a normal user sets `-state-dir` or
 `LOCALDNS_STATE_DIR` (dev, tests); on Linux the default listen port 53 also
 needs root, so unprivileged runs set `-listen 127.0.0.153:5335` or similar.
@@ -556,7 +657,7 @@ Unknown keys are an error (catches typos). Precedence: defaults < file < command
 
 State: Linux `/var/lib/localdns/`, macOS `/Library/Application Support/localdns/`
 (dir 0755; `agent.json` node id+key 0600, `map.json` 0644, `status.json` 0644,
-`applied.json` from M4). These are the same paths as the server's default data
+`applied.json` 0644, `install.json` 0644). These are the same paths as the server's default data
 dir; the file names do not overlap. Server data dir:
 `state.json` (0600), `tls.key` (0600), `tls.crt`, `join.token` (0600), `admin.token` (0600), optional `server.conf`.
 
@@ -567,8 +668,8 @@ localdns server   [-config f]            run the main node (foreground)
 localdns server token [--rotate]         print / rotate the join token
 localdns agent    [-config f]            run the agent (foreground)
 localdns agent --cleanup                 undo all OS changes, then exit
-localdns install  agent|server           install service (root)
-localdns uninstall                       remove service + OS changes (root)
+localdns install  [agent] --server s --join-token t [--name n] [--mode m] [--ip a]   install service (root)
+localdns uninstall [--purge]             remove service + OS changes; --purge: config + state too (root)
 
 localdns status                          agent: server, own name/IP, map version, last sync; + main node if admin token found
 localdns resolve  <name> [--type t] [--tcp] [--dns addr]   ask the agent's responder directly (§8.1)
@@ -682,7 +783,7 @@ Never touches this Mac's live DNS/network config; no sudo in tests.
 | **M1** ✅ | Server: registry, state file, name rules, HTTPS API, tokens, admin CLI (`names`, `nodes`, `status`, `server token`), Dockerfile + compose | Unit + loopback API tests pass |
 | **M2** ✅ | Agent: register, heartbeat, IP watch, long-poll sync, disk cache, `status` | Multi-agent loopback test: rename/IP change visible in < 2 s; server-down test |
 | **M3** ✅ | DNS responder on loopback; `localdns resolve`; DNS status in `status` (hosts-file writer moved to M4 with the rest of the OS integration) | DNS unit + fuzz + loopback integration tests pass |
-| **M4** | OS integration macOS (resolver file + scutil) and Linux (resolved drop-in, resolv.conf, hosts); hosts-file mode writer (golden-file tests, temp root); install/uninstall; launchd/systemd units | Sandbox e2e on Linux; macOS verified on a VM / with user OK |
+| **M4** ✅* | OS integration macOS (resolver file + scutil) and Linux (resolved drop-in, hosts); hosts-file mode writer (table tests, temp root); install/uninstall; launchd/systemd units. *Pending: the user's real-macOS run (docs/TESTING-M4.md); resolv.conf mode deferred | Unit/loopback tests + Linux hosts-mode container e2e pass; macOS verified by the user |
 | **M5** | Discovery (broadcast), remembered server, rediscovery | Loopback + sandbox tests; Synology test with host networking |
 | Later | Windows (NRPT + service), AAAA/IPv6, web UI, encryption/tunnel phase, packaging (Homebrew tap, .deb, Synology SPK) | — |
 
@@ -739,3 +840,20 @@ Implementation choices made in M3:
 - `localdns resolve` appends the suffix to any name not already ending in it
   (multi-label custom names too); a trailing dot disables that.
 - DNS counters reach `status.json` within ≈ 5 s.
+
+Implementation choices made in M4:
+- macOS bare names use the scutil dynamic store (`SupplementalMatchDomains` +
+  `SearchDomains`), as recommended; `networksetup -setsearchdomains` stays a
+  documented fallback only, to be built if the user's test shows the search
+  domain is not merged (`status` has a dedicated `search domain` check).
+- Linux `mode = resolver` without systemd-resolved is an error; the opt-in
+  resolv.conf editing of §9.3 is deferred (hosts mode covers those systems).
+- New mode `off`; unprivileged `auto` runs change nothing (with a warning).
+- Files localdns did not write (no marker line) are never taken over or deleted.
+- `install` takes the agent settings as flags and merges them over an existing
+  `agent.conf`; `install server` is not offered (the main node runs in Docker).
+- `uninstall` is non-interactive: state is deleted only with `--purge`.
+  `install.json` records what install put in place so uninstall removes only that.
+- Service names: launchd `localdns.agent`, systemd `localdns-agent.service`.
+- The agent creates `agent.json` only after the responder bind and the
+  OS-integration setup succeed; SIGTERM is handled from the start of `agent`.
