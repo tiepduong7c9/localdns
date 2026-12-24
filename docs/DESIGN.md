@@ -1,8 +1,9 @@
 # localdns — Design
 
 Status: **accepted** (2026-12-24). Open questions resolved (§16).
-M1 (main node: registry, API, tokens, admin CLI, Docker image) and M2 (agent:
-register, heartbeat, IP watch, map sync, offline cache, `status`) are implemented.
+M1 (main node: registry, API, tokens, admin CLI, Docker image), M2 (agent:
+register, heartbeat, IP watch, map sync, offline cache, `status`) and M3 (agent's
+loopback DNS responder, `localdns resolve`) are implemented.
 
 localdns gives every machine on a home/office LAN a stable name that resolves
 through DNS, like Tailscale MagicDNS but with no cloud and no tunnel:
@@ -339,6 +340,60 @@ Answers:
 - Bare single-label queries (`test-vm1.`) are not answered directly; the OS search
   domain turns them into `test-vm1.lan`. (Hosts mode handles bare names itself.)
 
+### 8.1 Responder implementation (M3)
+
+- **Package** `internal/dnsserver`, built on `golang.org/x/net/dns/dnsmessage`.
+  The agent sees it through `agent.DNSService` (`Serve`/`Close`/`Status`) created by
+  an `agent.DNSFactory` passed in `agent.Options.DNS`, so `internal/agent` does not
+  import the responder (no cycle; sync tests run without one).
+- **Lifecycle**: `agent.New` binds the responder **after** loading `map.json`, so the
+  first query is answered from the cache; `Run` serves until shutdown, and closes
+  it before the final `status.json` write (which then shows it down). A bind
+  failure makes `New` fail with an explanation: privileged port (run as root or pick
+  a port > 1023), address in use, or loopback alias missing (macOS has only 127.0.0.1).
+  A listener that later fails is logged and shown in status; the agent keeps syncing.
+- **Loopback only**: `listen` must be an IP literal on 127/8 or `::1` with a port;
+  anything else is a config error (checked in config validation and again in `Listen`).
+  UDP and TCP share the port; port 0 picks a port free for both (tests).
+- **Answers** (one question per request, class IN/ANY):
+
+  | Query | Response |
+  |---|---|
+  | `A`/`ANY` for a record | A, TTL from the map (10 s), AA |
+  | other type for a record (`AAAA`, `MX`, …) | NOERROR, no answer, SOA in authority (NODATA) |
+  | name with records only below it (`plex.lan` when only `media.plex.lan` exists) | NODATA (empty non-terminal, RFC 8020) |
+  | unknown name under the suffix (incl. `x.lan.lan`) | NXDOMAIN, SOA in authority |
+  | apex `lan.` | `SOA` / `NS` synthetic, other types NODATA |
+  | outside the suffix, other classes, `AXFR`/`IXFR` | REFUSED (no AA) |
+  | opcode ≠ QUERY | NOTIMP |
+  | QDCOUNT ≠ 1, bad sections, two OPT records | FORMERR |
+  | EDNS version ≠ 0 | BADVERS (extended RCODE in OPT) |
+  | header unparseable, QR set, request > 4096 bytes | dropped, no answer |
+
+  Synthetic SOA: `lan. 5 IN SOA localhost. hostmaster.lan. <map version> 3600 600 86400 5`;
+  NS is `localhost.` (true for a loopback server, resolvable everywhere). The owner
+  name of answers is the name as asked (case kept, for 0x20 randomisation). RD is
+  copied, RA never set. Offline nodes still resolve (decision 4).
+- **EDNS0**: if the request has an OPT, the response has one with UDP size 1232.
+  UDP responses larger than the requester's limit (512 without EDNS, else its size
+  capped at 1232) are sent with TC set and no records; our answers never get there
+  in practice. TCP has no cap.
+- **TCP**: RFC 7766 length-prefixed messages, several queries per connection,
+  10 s idle timeout, at most 64 connections (more are closed at once).
+- **Robustness**: each request is handled under `recover` (a panic is logged and
+  the request dropped); the message code is fuzzed (`FuzzRespond`). Transient
+  UDP read / TCP accept errors are retried; 50 in a row stop the responder.
+- **Status**: `status.json` gets `dns: {listen, up, error, queries, answered,
+  nxdomain, refused, errors, dropped}`. Counter changes are flushed within one IP
+  check (≈ 5 s), not only every status interval.
+- **`localdns resolve <name> [--type A|AAAA|SOA|NS|MX|TXT|ANY] [--tcp] [--dns addr]`**:
+  queries the responder directly with `dnsmessage` (UDP, TCP if truncated). Address:
+  `--dns`, else `dns.listen` from `status.json`, else `listen` in `agent.conf`, else
+  the platform default. Names not ending in the suffix get it appended
+  (`test-vm1`, `media.plex` → `….lan`); a trailing dot means "as given". Prints
+  dig-like answer lines plus `;; from <addr>/<proto> in <rtt>`; NXDOMAIN, NODATA,
+  REFUSED and "no responder" exit 1 with a plain explanation.
+
 ## 9. OS integration
 
 Modes (config `mode = auto | resolver | hosts`). `auto` = resolver mode where
@@ -469,7 +524,7 @@ join_token  = "ldj1-…"      # required; keep the file 0600 (the agent warns if
 name        = ""            # empty = normalised hostname
 suffix      = "lan"         # must match server; server's value wins and is logged on mismatch
 mode        = "auto"        # auto | resolver | hosts            (M3/M4; validated, unused in M2)
-listen      = ""            # empty = platform default (§8)       (M3)
+listen      = ""            # DNS responder, loopback IP:port; empty = platform default (§8)
 heartbeat   = ""            # empty = server's interval (30s); may only be shorter
 keep_hosts_on_stop = false   # true = leave the hosts block in place on a clean stop (M3/M4)
 state_dir   = ""            # empty = platform default (below); env LOCALDNS_STATE_DIR
@@ -477,10 +532,11 @@ ip          = ""            # fixed LAN IPv4 to register; empty = auto-detect (�
 ```
 `localdns agent` flags override the file: `-config` (default
 `/etc/localdns/agent.conf`, skipped if absent), `-state-dir`, `-server`,
-`-join-token` (visible in `ps`; prefer the file), `-name`, `-ip`, `-v`.
-In M2 the agent needs **no root**: nothing touches system DNS until M4. The
+`-join-token` (visible in `ps`; prefer the file), `-name`, `-ip`, `-listen`, `-v`.
+In M2/M3 the agent needs **no root**: nothing touches system DNS until M4. The
 default state dirs are root-owned, so a normal user sets `-state-dir` or
-`LOCALDNS_STATE_DIR` (dev, tests).
+`LOCALDNS_STATE_DIR` (dev, tests); on Linux the default listen port 53 also
+needs root, so unprivileged runs set `-listen 127.0.0.153:5335` or similar.
 
 `/etc/localdns/server.conf`, or `server.conf` inside the data dir (read
 automatically when `-config` is not given; this is how the Docker image is configured)
@@ -515,7 +571,7 @@ localdns install  agent|server           install service (root)
 localdns uninstall                       remove service + OS changes (root)
 
 localdns status                          agent: server, own name/IP, map version, last sync; + main node if admin token found
-localdns resolve  <name>                 resolve via the agent (bypasses OS caches)
+localdns resolve  <name> [--type t] [--tcp] [--dns addr]   ask the agent's responder directly (§8.1)
 localdns names    ls                     list all names (auto + manual)
 localdns names    add <name> <ip> [--comment c] [--force]
 localdns names    rm  <name>
@@ -542,8 +598,9 @@ and no admin token, `status` fails as in M1.
 Why not a Unix socket: no socket permissions/group setup, no stale socket files,
 no macOS 104-byte path limit in temp dirs, and status still works after the
 agent crashed (last known values). The cost is ≤ 1 small write per 30 s.
-`localdns resolve` (M3) will query the loopback DNS responder directly, so no
-socket is needed for it either.
+`localdns resolve` (M3) queries the loopback DNS responder directly (address from
+`status.json`), so no socket is needed for it either. `status` shows a `dns:` line
+with the listener, up/down and the query counters.
 
 ## 12. Synology deployment
 
@@ -624,12 +681,15 @@ Never touches this Mac's live DNS/network config; no sudo in tests.
 |---|---|---|
 | **M1** ✅ | Server: registry, state file, name rules, HTTPS API, tokens, admin CLI (`names`, `nodes`, `status`, `server token`), Dockerfile + compose | Unit + loopback API tests pass |
 | **M2** ✅ | Agent: register, heartbeat, IP watch, long-poll sync, disk cache, `status` | Multi-agent loopback test: rename/IP change visible in < 2 s; server-down test |
-| **M3** | DNS responder on loopback; `localdns resolve`; hosts-file mode writer (to a temp root) | DNS + golden-file tests pass |
-| **M4** | OS integration macOS (resolver file + scutil) and Linux (resolved drop-in, resolv.conf, hosts); install/uninstall; launchd/systemd units | Sandbox e2e on Linux; macOS verified on a VM / with user OK |
+| **M3** ✅ | DNS responder on loopback; `localdns resolve`; DNS status in `status` (hosts-file writer moved to M4 with the rest of the OS integration) | DNS unit + fuzz + loopback integration tests pass |
+| **M4** | OS integration macOS (resolver file + scutil) and Linux (resolved drop-in, resolv.conf, hosts); hosts-file mode writer (golden-file tests, temp root); install/uninstall; launchd/systemd units | Sandbox e2e on Linux; macOS verified on a VM / with user OK |
 | **M5** | Discovery (broadcast), remembered server, rediscovery | Loopback + sandbox tests; Synology test with host networking |
 | Later | Windows (NRPT + service), AAAA/IPv6, web UI, encryption/tunnel phase, packaging (Homebrew tap, .deb, Synology SPK) | — |
 
-## 15. Proposed dependencies (need approval — none added yet)
+## 15. Dependencies
+
+Added: `golang.org/x/net/dns/dnsmessage` (M3, approved 2026-12-24; module
+`golang.org/x/net`, only this package is imported). Others below still need approval.
 
 | Dependency | For | Recommendation |
 |---|---|---|
@@ -650,7 +710,7 @@ Everything else is standard library: `net/http`, `crypto/tls`, `crypto/x509`,
 5. **Duplicate hostnames**: auto-suffix `-2`, `-3`, … and surface a warning in status. ✅
 6. **Multi-homed machines**: one IP per node (the one facing the main node). ✅
 7. **Hosts mode on stop**: remove entries on a clean stop; keep them after a crash. ✅
-8. **Dependency** `golang.org/x/net/dns/dnsmessage` for M3: approved by the user (2026-12-24); not added yet (M3). ✅
+8. **Dependency** `golang.org/x/net/dns/dnsmessage` for M3: approved by the user (2026-12-24); added in M3. ✅
 9. **Synology**: Docker via Container Manager, host networking, DS920+ (linux/amd64), DSM 7.4.x (§12). ✅
 10. **Repo**: move to GitHub after M2 (with the user's approval at that time). ✅
 
@@ -668,3 +728,14 @@ Implementation choices made in M2:
 - New agent config keys `state_dir` and `ip`; `heartbeat` defaults to the server's interval and can only shorten it (§10).
 - The agent always serves its own record with the locally detected IP, even with no map (§6.1).
 - `localdns agent` runs unprivileged in M2 (root only from M4).
+
+Implementation choices made in M3:
+- The hosts-file writer moves from M3 to M4 (it is OS integration; M3 touches no system files).
+- The responder is injected into the agent (`agent.Options.DNS`, §8.1) and binds in
+  `agent.New` after the cache is loaded; a bind failure is a startup error.
+- Synthetic SOA/NS use `localhost.` as the name server; SOA serial = map version.
+- Names with records only below them answer NODATA, not NXDOMAIN (RFC 8020).
+- Unknown EDNS versions get BADVERS; requests over 4096 bytes are dropped.
+- `localdns resolve` appends the suffix to any name not already ending in it
+  (multi-label custom names too); a trailing dot disables that.
+- DNS counters reach `status.json` within ≈ 5 s.

@@ -9,12 +9,14 @@ ssh root@test-vm1.lan    # full name
 open http://plex.lan     # custom name defined by the admin
 ```
 
-**Status:** M1 + M2 done — the main node (`localdns server`: registry, HTTPS
-API, tokens, admin CLI, Docker image) and the agent (`localdns agent`: joins,
+**Status:** M1–M3 done — the main node (`localdns server`: registry, HTTPS
+API, tokens, admin CLI, Docker image), the agent (`localdns agent`: joins,
 registers its hostname and LAN IP, heartbeats, follows IP changes, keeps the
-name map in sync and cached on disk, `localdns status`). The local DNS
-responder, OS integration and discovery come in M3–M5, so names do not resolve
-on the machine yet. See [docs/DESIGN.md](docs/DESIGN.md).
+name map in sync and cached on disk, `localdns status`) and the agent's DNS
+responder on loopback (`localdns resolve`). OS integration and discovery come
+in M4–M5: until then the OS does not send lookups to the responder, so `ssh
+test-vm1` does not work yet; query it with `localdns resolve` or `dig`. See
+[docs/DESIGN.md](docs/DESIGN.md).
 
 ## How it works
 
@@ -31,7 +33,7 @@ on the machine yet. See [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Build and test
 
-Go 1.27+, standard library only.
+Go 1.27+. One dependency: `golang.org/x/net/dns/dnsmessage` (DNS wire format).
 
 ```
 go test ./...
@@ -51,7 +53,9 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o localdns-linux-amd64 ./cmd/loc
 
 Then run an agent against it, unprivileged, with its own state dir. On the
 same machine as the server the detected IP would be loopback (rejected), so
-pin a LAN-style IP with `-ip`:
+pin a LAN-style IP with `-ip`. The DNS responder listens on `127.0.0.1:5335`
+on macOS and `127.0.0.153:53` on Linux (port 53 needs root, so pass e.g.
+`-listen 127.0.0.153:5335` when trying it unprivileged):
 
 ```
 cat > agent.conf <<EOF
@@ -60,8 +64,17 @@ join_token = "$(./localdns server token --data-dir ./data)"
 EOF
 chmod 600 agent.conf
 ./localdns agent -config agent.conf -state-dir ./agent-state -ip 192.168.1.11 &
-./localdns status --state-dir ./agent-state --data-dir ./data   # agent + main node
+./localdns status --state-dir ./agent-state --data-dir ./data   # agent + main node + DNS listener
+./localdns resolve plex --state-dir ./agent-state               # plex.lan. 10 IN A 192.168.1.20
+dig @127.0.0.1 -p 5335 plex.lan                                 # the same, with dig
 ```
+
+`localdns resolve <name>` asks the agent's responder directly (it finds the
+address in the agent's status), adds the suffix to bare names and explains
+NXDOMAIN / NODATA / REFUSED. The responder answers only for `*.lan` (A records;
+other types get an empty answer, unknown names NXDOMAIN) and refuses everything
+else. `dig` and `nslookup` bypass macOS's resolver routing, so they always need
+`@127.0.0.1 -p 5335`.
 
 On a real agent machine, put `server`, `join_token` (and optionally `name`) in
 `/etc/localdns/agent.conf`; the agent keeps its identity in `agent.json` (0600),
