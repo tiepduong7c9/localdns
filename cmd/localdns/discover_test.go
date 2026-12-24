@@ -49,6 +49,9 @@ func TestDiscoverCommand(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code %d err %q out:\n%s", code, errOut, out)
 	}
+	if strings.Contains(out, "hint:") {
+		t.Errorf("hint printed although a server answered:\n%s", out)
+	}
 	for _, w := range []string{"sent to:   " + disc, "pinned:    " + fp + " (from --join-token)", fp, "yes    yes  ← chosen"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("output lacks %q:\n%s", w, out)
@@ -74,6 +77,14 @@ func TestDiscoverCommand(t *testing.T) {
 	out, errOut, code = runCLI(t, "discover", "--config", noConf, "--target", pc.LocalAddr().String(), "--wait", "300ms", "--join-token", s.JoinToken())
 	if code != 1 || !strings.Contains(out, "no answers") || !strings.Contains(errOut, "no main node answered") {
 		t.Errorf("silent: code %d err %q out:\n%s", code, errOut, out)
+	}
+	for _, w := range []string{"hint: no main node answered", "7053/tcp and 7054/udp", "Control Panel → Security → Firewall", "network_mode: host", "--target address is the main node's LAN IP"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("silent: hint lacks %q:\n%s", w, out)
+		}
+	}
+	if strings.Contains(out, "try --target") {
+		t.Errorf("silent with --target: should not suggest --target again:\n%s", out)
 	}
 
 	if _, _, code := runCLI(t, "discover", "--target", "nas.lan"); code != 2 {
