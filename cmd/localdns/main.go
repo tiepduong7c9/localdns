@@ -3,7 +3,8 @@
 // M1 implements the main node (`localdns server`) and the admin CLI; M2 the
 // agent (`localdns agent`: register, heartbeat, map sync + cache) and its
 // status; M3 the agent's loopback DNS responder and `localdns resolve`; M4
-// the OS integration and `install` / `uninstall`.
+// the OS integration and `install` / `uninstall`; M5 main-node discovery
+// by UDP broadcast (`localdns discover`).
 package main
 
 import (
@@ -30,17 +31,21 @@ const usage = `localdns — stable names for the machines on your LAN
 Usage:
   localdns server [-config f] [-data-dir d] [-listen addr]   run the main node (foreground)
   localdns server token [--rotate]                           print / rotate the join token
-  localdns agent [-config f] [-state-dir d] [-server addr]   run the agent (foreground)
-        [-join-token t] [-name n] [-ip a] [-listen addr] [-mode m] [-v]
+  localdns agent [-config f] [-state-dir d] [-server addr]   run the agent (foreground); without a
+        [-join-token t] [-name n] [-ip a] [-listen addr] [-mode m] [-v]   server it finds the main node by broadcast
   localdns agent --cleanup                                   undo every system DNS change (root)
-  localdns install [agent] --server host[:port] --join-token t [--name n] [--mode m] [--ip a]
+  localdns install [agent] --join-token t [--server host[:port]] [--name n] [--mode m] [--ip a]
                                                              write agent.conf, install + start the
-                                                             launchd/systemd service (root)
+                                                             launchd/systemd service (root); without
+                                                             --server the agent discovers the main node
   localdns uninstall [--purge]                               stop + remove the service and every DNS
                                                              change; --purge also deletes config/state (root)
 
   localdns status [--state-dir d]                            local agent status, plus the main
                                                              node's status if an admin token is found
+  localdns discover [--join-token t] [--target ip[:port]] [--port p] [--wait 3s]
+                                                             broadcast once and list the main nodes that
+                                                             answer (fingerprint match, TLS check)
   localdns resolve <name> [--type A] [--tcp] [--dns addr]    ask the agent's DNS responder directly
                                                              (bare names get the suffix: test-vm1 → test-vm1.lan)
   localdns names ls                                          list all names (auto + manual)
@@ -57,7 +62,8 @@ Admin commands talk to the main node's API. Options:
   --data-dir d              read admin.token from here (default: the server's data dir)
 
 The agent reads /etc/localdns/agent.conf (server, join_token, name, ip, mode, state_dir, …)
-if it exists; flags override it. As root it points the OS resolver at itself (mode auto:
+if it exists; flags override it. With server empty it broadcasts on UDP 7054 for the main node,
+accepts only the server whose TLS certificate matches the join token, and remembers it. As root it points the OS resolver at itself (mode auto:
 macOS /etc/resolver + search domain, Linux systemd-resolved, else /etc/hosts) and undoes
 that when it stops. Commands that need root print the exact sudo command; they never run sudo.
 Unprivileged runs (-state-dir or LOCALDNS_STATE_DIR) change nothing system-wide; on Linux the
@@ -92,6 +98,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdStatus(rest, stdout)
 	case "resolve":
 		err = cmdResolve(rest, stdout)
+	case "discover":
+		err = cmdDiscover(rest, stdout)
 	case "names":
 		err = cmdNames(rest, stdout)
 	case "nodes":

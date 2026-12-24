@@ -73,9 +73,10 @@ func TestInstallValidatesFirst(t *testing.T) {
 	if code != 1 || !strings.Contains(errOut, "join_token") || strings.Contains(out, "sudo") {
 		t.Errorf("code %d out %q err %q", code, out, errOut)
 	}
-	_, errOut, code = runCLI(t, "install", "--config", conf, "--join-token", testJoinToken())
-	if code != 1 || !strings.Contains(errOut, "server") {
-		t.Errorf("missing server: %d %q", code, errOut)
+	// No --server is fine since M5: discovery, explained before the root check.
+	out, errOut, code = runCLI(t, "install", "--config", conf, "--join-token", testJoinToken())
+	if code != 1 || !strings.Contains(errOut, "needs root") || !strings.Contains(out, "UDP broadcast (port 7054)") {
+		t.Errorf("no server: %d %q %q", code, out, errOut)
 	}
 	_, errOut, code = runCLI(t, "install", "server")
 	if code != 2 || !strings.Contains(errOut, "Docker") {
@@ -177,6 +178,31 @@ func TestStatusShowsWarningButHealthy(t *testing.T) {
 	writeStatusFile(t, state, st)
 	out, _, _ := runCLI(t, "status", "--state-dir", state)
 	for _, w := range []string{"— applied, healthy (1 warning)", "ok   search domain:", "warn search order: tailad2226.ts.net searched before lan"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("status lacks %q:\n%s", w, out)
+		}
+	}
+}
+
+func TestStatusShowsDiscovery(t *testing.T) {
+	state := t.TempDir()
+	now := time.Now()
+	st := agent.Status{Running: true, PID: os.Getpid(), Updated: now, StatusIntervalS: 30, Suffix: "lan",
+		Server: "192.168.1.10:7053", ServerSource: agent.SourceDiscovered, Connected: true, LastContact: now,
+		Discovery: &agent.DiscoveryStatus{State: agent.DiscFound, Port: 7054, Rounds: 2, LastFound: now.Add(-time.Minute), Found: "192.168.1.10:7053"}}
+	writeStatusFile(t, state, st)
+	out, _, _ := runCLI(t, "status", "--state-dir", state)
+	for _, w := range []string{"192.168.1.10:7053 (discovered) — connected", "discovery:", "found 192.168.1.10:7053 1m ago — udp 7054, 2 rounds this run"} {
+		if !strings.Contains(out, w) {
+			t.Errorf("status lacks %q:\n%s", w, out)
+		}
+	}
+
+	st.Server, st.ServerSource, st.Connected = "", "", false
+	st.Discovery = &agent.DiscoveryStatus{State: agent.DiscFailed, Port: 7054, Rounds: 1, LastError: "main node not found: no answer", NextRound: now.Add(30 * time.Second)}
+	writeStatusFile(t, state, st)
+	out, _, _ = runCLI(t, "status", "--state-dir", state)
+	for _, w := range []string{"main node:  not found yet", "last search found nothing usable — udp 7054, 1 round this run, next in", "last result: main node not found: no answer"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("status lacks %q:\n%s", w, out)
 		}

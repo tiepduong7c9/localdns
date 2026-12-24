@@ -13,6 +13,7 @@ import (
 
 	"github.com/tiepduong7c9/localdns/internal/agent"
 	"github.com/tiepduong7c9/localdns/internal/client"
+	"github.com/tiepduong7c9/localdns/internal/discovery"
 	"github.com/tiepduong7c9/localdns/internal/service"
 	"github.com/tiepduong7c9/localdns/internal/sysdns"
 	"github.com/tiepduong7c9/localdns/internal/token"
@@ -86,7 +87,7 @@ func shellQuote(s string) string {
 func cmdInstall(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	configPath := fs.String("config", agent.DefaultConfigPath, "agent config file to write")
-	srv := fs.String("server", "", "main node host[:port]")
+	srv := fs.String("server", "", "main node host[:port] (default: find it by UDP broadcast)")
 	joinToken := fs.String("join-token", "", "join token (from `localdns server token` on the main node)")
 	name := fs.String("name", "", "requested name (default: hostname)")
 	ip := fs.String("ip", "", "LAN IPv4 to register (default: auto-detect)")
@@ -101,7 +102,7 @@ func cmdInstall(args []string, stdout io.Writer) error {
 	case len(pos) == 1 && pos[0] == "server":
 		return usageError("install server: the main node runs in Docker (see README) or as `localdns server`; only the agent installs as a service in this version")
 	default:
-		return usageError("usage: localdns install [agent] --server host[:port] --join-token ldj1-…")
+		return usageError("usage: localdns install [agent] --join-token ldj1-… [--server host[:port]]")
 	}
 	set := flagsSet(fs)
 
@@ -129,6 +130,9 @@ func cmdInstall(args []string, stdout io.Writer) error {
 			return fmt.Errorf("config: %w", err)
 		}
 	}
+	if cfg.Server == "" && !unreadable {
+		fmt.Fprintf(stdout, "note: no --server given: the agent will find the main node by UDP broadcast (port %d),\n  accept it only if its certificate matches the join token, and remember the address.\n\n", cfg.DiscoveryPort)
+	}
 	env := svcEnv(stdout)
 	in := service.Install{ConfigPath: *configPath, Config: []byte(agent.FormatConfig(cfg)), StateDir: cfg.StateDir}
 	if err := env.Check(); err != nil {
@@ -145,12 +149,8 @@ func cmdInstall(args []string, stdout io.Writer) error {
 	}
 
 	// Reachability check: a warning only (the agent retries forever).
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	if jt, err := token.Parse(cfg.JoinToken, token.Join); err == nil {
-		if _, err := client.New(agent.ServerAddr(cfg.Server), jt.Fingerprint, "").Health(ctx); err != nil {
-			fmt.Fprintf(stdout, "warning: main node %s is not reachable now (%v); the agent will keep trying\n", cfg.Server, err)
-		}
+		checkMainNode(stdout, cfg, jt.Fingerprint)
 	}
 	fmt.Fprintln(stdout, "Installing the localdns agent:")
 	if err := env.Install(context.Background(), in); err != nil {
@@ -158,6 +158,26 @@ func cmdInstall(args []string, stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "\nDone. Check it with:  localdns status\nRemove everything with:  sudo localdns uninstall\n")
 	return nil
+}
+
+// checkMainNode tells the user whether the main node can be reached now:
+// a health check for a configured server, else one discovery round.
+var checkMainNode = func(w io.Writer, cfg agent.Config, fp []byte) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if cfg.Server != "" {
+		if _, err := client.New(agent.ServerAddr(cfg.Server), fp, "").Health(ctx); err != nil {
+			fmt.Fprintf(w, "warning: main node %s is not reachable now (%v); the agent will keep trying\n", cfg.Server, err)
+		}
+		return
+	}
+	l := &discovery.Locator{FP: fp, Prober: discovery.Prober{Port: uint16(cfg.DiscoveryPort)}}
+	addr, err := l.Locate(ctx)
+	if err != nil {
+		fmt.Fprintf(w, "warning: discovery found no main node now (%v)\n  the agent will keep searching; `localdns discover` shows what answers\n", err)
+		return
+	}
+	fmt.Fprintf(w, "Found the main node at %s (certificate verified).\n", addr)
 }
 
 func cmdUninstall(args []string, stdout io.Writer) error {

@@ -174,7 +174,17 @@ func printAgentStatus(w io.Writer, st agent.Status, now time.Time) {
 	case !st.UnreachableSince.IsZero():
 		conn = fmt.Sprintf(" — unreachable since %s (%s)", st.UnreachableSince.Local().Format(time.DateTime), ago(st.UnreachableSince))
 	}
-	fmt.Fprintf(tw, "main node:\t%s%s\n", orDash(st.Server), conn)
+	srv := orDash(st.Server)
+	if st.ServerSource != "" && st.Server != "" {
+		srv += " (" + st.ServerSource + ")"
+	}
+	if st.Server == "" && st.Discovery != nil {
+		srv, conn = "not found yet", ""
+	}
+	fmt.Fprintf(tw, "main node:\t%s%s\n", srv, conn)
+	if d := st.Discovery; d != nil {
+		fmt.Fprintf(tw, "discovery:\t%s\n", discoveryLine(d, live, time.Now()))
+	}
 	if st.LastError != "" {
 		fmt.Fprintf(tw, "last error:\t%s\n", st.LastError)
 	}
@@ -247,6 +257,37 @@ func printAgentStatus(w io.Writer, st agent.Status, now time.Time) {
 			fmt.Fprintf(w, "  - %s\n", x)
 		}
 	}
+}
+
+// discoveryLine describes the discovery state for `status`.
+func discoveryLine(d *agent.DiscoveryStatus, live agent.Liveness, now time.Time) string {
+	var s string
+	switch d.State {
+	case agent.DiscSearching:
+		s = "searching by broadcast"
+	case agent.DiscRediscovering:
+		s = "main node unreachable, searching by broadcast"
+	case agent.DiscFailed:
+		s = "last search found nothing usable"
+	case agent.DiscFound:
+		s = "found " + d.Found + " " + ago(d.LastFound)
+	case agent.DiscRemembered:
+		s = "using the remembered address (no search needed)"
+	default:
+		s = "idle (main node answering)"
+	}
+	s += fmt.Sprintf(" — udp %d, %d round", d.Port, d.Rounds)
+	if d.Rounds != 1 {
+		s += "s"
+	}
+	s += " this run"
+	if !d.NextRound.IsZero() && live == agent.Alive && d.NextRound.After(now) {
+		s += ", next in " + d.NextRound.Sub(now).Round(time.Second).String()
+	}
+	if d.LastError != "" && (d.State == agent.DiscFailed || d.State == agent.DiscRediscovering || d.State == agent.DiscSearching) {
+		s += "\n\t  last result: " + d.LastError
+	}
+	return s
 }
 
 func warnings(cs []sysdns.Check) int {
