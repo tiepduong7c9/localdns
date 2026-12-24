@@ -139,6 +139,7 @@ heartbeat  = "10s"
 mode       = "hosts"
 state_dir  = "/tmp/x"
 ip         = "192.168.1.50"
+listen     = "127.0.0.153:5335"
 `), 0o644)
 	cfg := DefaultConfig()
 	if err := LoadConfigFile(path, &cfg); err != nil {
@@ -148,7 +149,8 @@ ip         = "192.168.1.50"
 		t.Fatal(err)
 	}
 	if cfg.Server != "192.168.1.10" || cfg.Name != "nas-backup" || cfg.Heartbeat != 10*time.Second ||
-		cfg.Mode != ModeHosts || cfg.StateDir != "/tmp/x" || cfg.IP != "192.168.1.50" || cfg.Suffix != "lan" {
+		cfg.Mode != ModeHosts || cfg.StateDir != "/tmp/x" || cfg.IP != "192.168.1.50" || cfg.Suffix != "lan" ||
+		cfg.Listen != "127.0.0.153:5335" {
 		t.Errorf("cfg = %+v", cfg)
 	}
 	if withDefaultPort(cfg.Server) != "192.168.1.10:7053" || withDefaultPort("h:1") != "h:1" {
@@ -164,6 +166,10 @@ ip         = "192.168.1.50"
 		"bad ip":     func(c *Config) { c.IP = "fe80::1" },
 		"bad suffix": func(c *Config) { c.Suffix = "" },
 		"heartbeat":  func(c *Config) { c.Heartbeat = time.Millisecond },
+		"lan listen": func(c *Config) { c.Listen = "192.168.1.50:53" },
+		"any listen": func(c *Config) { c.Listen = "0.0.0.0:53" },
+		"no port":    func(c *Config) { c.Listen = "127.0.0.1" },
+		"hostname":   func(c *Config) { c.Listen = "localhost:53" },
 	}
 	for name, mut := range bad {
 		c := cfg
@@ -176,6 +182,14 @@ ip         = "192.168.1.50"
 	c.Server = ""
 	if err := c.Validate(); !errors.Is(err, ErrNoServer) {
 		t.Errorf("no server: %v", err)
+	}
+
+	for _, ok := range []string{"127.0.0.1:5335", "127.0.0.153:53", "[::1]:53", DefaultListen()} {
+		c := cfg
+		c.Listen = ok
+		if err := c.Validate(); err != nil {
+			t.Errorf("listen %s: %v", ok, err)
+		}
 	}
 
 	os.WriteFile(path, []byte("sever = \"x\"\n"), 0o644)
