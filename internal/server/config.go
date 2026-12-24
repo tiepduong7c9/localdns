@@ -2,6 +2,8 @@ package server
 
 import (
 	"fmt"
+	"net"
+	"net/netip"
 	"os"
 	"runtime"
 	"time"
@@ -14,8 +16,8 @@ import (
 // Config is the main node's configuration (server.conf).
 type Config struct {
 	Listen       string        // API address, default ":7053"
-	Discovery    string        // discovery address (M5; accepted but unused in M1)
-	Advertise    string        // IP:port handed out by discovery; empty = auto
+	Discovery    string        // discovery responder UDP address, default ":7054"; empty = disabled
+	Advertise    string        // "IP[:port]" handed out by discovery (port default = API port); empty = auto
 	Suffix       string        // DNS suffix, default "lan"
 	DataDir      string        // state.json, tls.*, *.token
 	RegisterSelf bool          // give the main node itself a name
@@ -87,5 +89,36 @@ func (c *Config) Validate() error {
 	if c.NodeExpiry < 3*c.Heartbeat {
 		return fmt.Errorf("node_expiry must be at least 3× heartbeat")
 	}
+	if c.Discovery != "" {
+		if _, _, err := net.SplitHostPort(c.Discovery); err != nil {
+			return fmt.Errorf("discovery: %q is not [host]:port (e.g. \":7054\"; empty disables discovery)", c.Discovery)
+		}
+	}
+	if c.Advertise != "" {
+		if _, err := c.advertise(7053); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// advertise parses Advertise ("IP" or "IP:port"); apiPort is used when it
+// has no port. The zero AddrPort means "not set".
+func (c *Config) advertise(apiPort uint16) (netip.AddrPort, error) {
+	if c.Advertise == "" {
+		return netip.AddrPort{}, nil
+	}
+	ap, err := netip.ParseAddrPort(c.Advertise)
+	if err != nil {
+		ip, err2 := netip.ParseAddr(c.Advertise)
+		if err2 != nil {
+			return ap, fmt.Errorf("advertise: %q is not an IPv4 address or IPv4:port", c.Advertise)
+		}
+		ap = netip.AddrPortFrom(ip, apiPort)
+	}
+	ip := ap.Addr().Unmap()
+	if !ip.Is4() || ip.IsUnspecified() || ip.IsMulticast() || ip.IsLoopback() || ap.Port() == 0 {
+		return ap, fmt.Errorf("advertise: %q must be a unicast LAN IPv4 address (optionally with a port)", c.Advertise)
+	}
+	return netip.AddrPortFrom(ip, ap.Port()), nil
 }

@@ -104,6 +104,12 @@ func printServerStatus(ctx context.Context, w io.Writer, c *client.Client) error
 	fmt.Fprintf(tw, "nodes:\t%d (%d online)\n", st.Nodes, st.Online)
 	fmt.Fprintf(tw, "custom names:\t%d\n", st.Names)
 	fmt.Fprintf(tw, "fingerprint:\t%s\n", st.Fingerprint)
+	if d := st.Discovery; d != nil {
+		fmt.Fprintf(tw, "discovery:\tudp %s — %d queries: %d answered, %d malformed, %d ignored, %d rate-limited\n",
+			d.Listen, d.Received, d.Replied, d.Malformed, d.Ignored, d.Limited)
+	} else {
+		fmt.Fprintf(tw, "discovery:\toff (agents need server = … in agent.conf)\n")
+	}
 	tw.Flush()
 	if len(st.Warnings) > 0 {
 		fmt.Fprintln(w, "warnings:")

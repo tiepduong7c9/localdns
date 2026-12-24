@@ -157,4 +157,17 @@ type Status struct {
 	Online      int       `json:"online"`
 	Names       int       `json:"names"`
 	Warnings    []string  `json:"warnings,omitempty"`
+	// Discovery is the UDP discovery responder; nil if disabled (M5).
+	Discovery *DiscoveryStatus `json:"discovery,omitempty"`
+}
+
+// DiscoveryStatus is the discovery responder's address and counters.
+type DiscoveryStatus struct {
+	Listen    string `json:"listen"`
+	Received  uint64 `json:"received"`
+	Replied   uint64 `json:"replied"`
+	Malformed uint64 `json:"malformed"`
+	Ignored   uint64 `json:"ignored"` // not a query, bad source, or too small to answer
+	Limited   uint64 `json:"limited"` // rate limited
+	Errors    uint64 `json:"errors"`
 }

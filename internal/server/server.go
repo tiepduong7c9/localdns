@@ -14,11 +14,14 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	apipkg "github.com/tiepduong7c9/localdns/internal/api"
 	"github.com/tiepduong7c9/localdns/internal/certs"
+	"github.com/tiepduong7c9/localdns/internal/discovery"
 	"github.com/tiepduong7c9/localdns/internal/fsutil"
 	"github.com/tiepduong7c9/localdns/internal/registry"
 	"github.com/tiepduong7c9/localdns/internal/token"
@@ -47,6 +50,8 @@ type Server struct {
 	joinHash  [32]byte
 	adminTok  token.Token
 	adminHash [32]byte
+	disc      *discovery.Responder // nil until ServeDiscovery runs
+	discAddr  string
 
 	done     chan struct{} // closed on shutdown; ends long-polls
 	doneOnce sync.Once
@@ -160,10 +165,8 @@ func (s *Server) selfIP() (netip.Addr, error) {
 	if s.cfg.SelfIP != "" {
 		return netip.ParseAddr(s.cfg.SelfIP)
 	}
-	if s.cfg.Advertise != "" {
-		if ap, err := netip.ParseAddrPort(s.cfg.Advertise); err == nil {
-			return ap.Addr(), nil
-		}
+	if ap, err := s.cfg.advertise(apipkg.DefaultPort); err == nil && ap.IsValid() {
+		return ap.Addr(), nil
 	}
 	return detectLANIP()
 }
@@ -246,13 +249,66 @@ func (s *Server) RotateJoinToken() (string, error) {
 // TLSConfig returns the server TLS config.
 func (s *Server) TLSConfig() *tls.Config { return certs.ServerConfig(s.cert) }
 
-// ListenAndServe listens on cfg.Listen and serves until ctx is cancelled.
+// ListenAndServe listens on cfg.Listen (HTTPS API) and, unless disabled,
+// cfg.Discovery (UDP discovery responder), and serves until ctx is cancelled.
 func (s *Server) ListenAndServe(ctx context.Context) error {
 	ln, err := net.Listen("tcp", s.cfg.Listen)
 	if err != nil {
 		return err
 	}
+	if s.cfg.Discovery != "" {
+		// udp4 on the wildcard address (":7054" = 0.0.0.0:7054) receives
+		// limited and directed broadcasts; on Docker this needs host networking.
+		pc, err := net.ListenPacket("udp4", s.cfg.Discovery)
+		if err != nil {
+			ln.Close()
+			return fmt.Errorf("discovery: %w (set discovery = \"\" in server.conf to disable it)", err)
+		}
+		dctx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if err := s.ServeDiscovery(dctx, pc, uint16(ln.Addr().(*net.TCPAddr).Port)); err != nil {
+				s.log.Error("discovery responder stopped; agents without a configured server cannot find this node", "err", err)
+			}
+		}()
+		defer func() { cancel(); <-done }()
+	}
 	return s.Serve(ctx, ln)
+}
+
+// ServeDiscovery answers discovery queries on pc until ctx is cancelled
+// (DESIGN.md §7). apiPort is the HTTPS API port handed out with the
+// auto-detected address.
+func (s *Server) ServeDiscovery(ctx context.Context, pc net.PacketConn, apiPort uint16) error {
+	adv, _ := s.cfg.advertise(apiPort) // validated in New
+	host, _ := os.Hostname()
+	r := &discovery.Responder{
+		FP: token.FormatFingerprint(s.fp), Suffix: s.cfg.Suffix, Epoch: s.reg.Epoch, Host: host,
+		APIPort: apiPort, Advertise: adv, Log: s.log,
+	}
+	s.mu.Lock()
+	s.disc, s.discAddr = r, pc.LocalAddr().String()
+	s.mu.Unlock()
+	api := "auto (the address facing each agent) :" + strconv.Itoa(int(apiPort))
+	if adv.IsValid() {
+		api = adv.String()
+	}
+	s.log.Info("discovery responder listening", "addr", pc.LocalAddr().String(), "advertise", api)
+	return r.Serve(ctx, pc)
+}
+
+// discoveryStatus returns the responder's address and counters (nil if off).
+func (s *Server) discoveryStatus() *apipkg.DiscoveryStatus {
+	s.mu.Lock()
+	r, addr := s.disc, s.discAddr
+	s.mu.Unlock()
+	if r == nil {
+		return nil
+	}
+	st := r.Stats()
+	return &apipkg.DiscoveryStatus{Listen: addr, Received: st.Received, Replied: st.Replied,
+		Malformed: st.Malformed, Ignored: st.Ignored, Limited: st.Limited, Errors: st.Errors}
 }
 
 // Serve serves HTTPS on ln until ctx is cancelled, then shuts down

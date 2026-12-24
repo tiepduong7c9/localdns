@@ -288,7 +288,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	st := api.Status{
 		Version: s.version, Epoch: m.Epoch, MapVersion: m.Version, Suffix: m.Suffix,
 		Fingerprint: token.FormatFingerprint(s.fp), Started: s.started,
-		Nodes: len(nodes), Names: len(s.reg.Names()),
+		Nodes: len(nodes), Names: len(s.reg.Names()), Discovery: s.discoveryStatus(),
 	}
 	for _, n := range nodes {
 		if n.Online {
