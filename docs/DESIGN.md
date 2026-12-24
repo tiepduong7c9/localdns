@@ -13,10 +13,13 @@ localdns gives every machine on a home/office LAN a stable name that resolves
 through DNS, like Tailscale MagicDNS but with no cloud and no tunnel:
 
 ```
-ssh root@test-vm1          # bare name works
-ssh root@test-vm1.lan      # so does the full name
-open http://plex.lan:32400 # custom names defined by the admin
+ssh root@test-vm1
+ssh root@test-vm1.lan
+open http://plex.lan:32400
 ```
+
+The bare name works, so does the full name, and `plex` is a custom name
+defined by the admin.
 
 ## 1. Goals and non-goals
 
@@ -837,12 +840,16 @@ Decided: the main node runs in **Docker** on a **Synology DS920+** (Intel
 Celeron J4125 → `linux/amd64`), DSM 7.4.x, via **Container Manager**, with
 **host networking**. Files: `Dockerfile` and `docker-compose.yml` in the repo root.
 
-**Image** (`Dockerfile`, multi-stage)
+**Image** (`Dockerfile`, multi-stage), published by GitHub Actions as
+**`ghcr.io/tiepduong7c9/localdns`** for `linux/amd64` and `linux/arm64`
+(tags: `X.Y.Z`, `X.Y` and `latest` from release tags `vX.Y.Z`; `edge` from
+every green push to main). The NAS pulls it; nothing is built there.
 - Build stage: official `golang:1.27` image, runs on the build machine's platform
   (`--platform=$BUILDPLATFORM`) and cross-compiles a static binary
-  (`CGO_ENABLED=0 GOOS=linux GOARCH=amd64`, `-trimpath -s -w`, version via
-  `-X main.version`). Building on an arm64 Mac for the NAS needs no emulation:
-  `docker build --platform linux/amd64 -t localdns:latest .`
+  (`CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH`, `-trimpath -s -w`, version
+  via `-X main.version` from the `VERSION` build arg). Multi-arch builds need no
+  emulation for the Go build; a local image for the NAS:
+  `docker build --platform linux/amd64 -t localdns:local .`
 - Final stage: **`gcr.io/distroless/static:nonroot`** (not `scratch`). It is still
   ~2 MB and shell-less, but provides a non-root user (uid 65532) with a passwd
   entry, `/tmp`, tzdata and CA certificates, and gets upstream security rebuilds.
@@ -850,30 +857,46 @@ Celeron J4125 → `linux/amd64`), DSM 7.4.x, via **Container Manager**, with
 - `ENV LOCALDNS_DATA_DIR=/data`, `VOLUME /data`, `ENTRYPOINT ["/localdns"]`, `CMD ["server"]`.
   `/data` holds `state.json`, `tls.crt`, `tls.key`, `join.token`, `admin.token` and
   an optional `server.conf` (read automatically).
+- OCI labels/annotations: source (this repo), license MIT.
 
 **Compose** (`docker-compose.yml`, Container Manager → Project → existing compose file)
 ```yaml
 services:
   localdns:
-    build: .                         # Container Manager builds the image from the Dockerfile
-    image: localdns:latest
-    network_mode: host               # required: broadcast discovery + real source IPs
-    # user: "1026:100"               # or chown ./data to 65532 (see the file's comments)
+    image: ghcr.io/tiepduong7c9/localdns:latest
+    container_name: localdns
+    network_mode: host
     volumes: ["./data:/data"]
     command: ["server"]
     restart: unless-stopped
 ```
+`network_mode: host` is required (broadcast discovery, real source IPs). The
+repo's file also carries, commented out, a `build:` section for building from
+source instead of pulling, and a `user:` line (see Permissions).
+
+**Deploying on the NAS** (no rsync, no source, no build):
+1. Create a folder, e.g. `/volume1/docker/localdns`, with a `data` subfolder,
+   and put `docker-compose.yml` in it.
+2. Create `data/server.conf` with `self_ip = "<NAS IP>"` (avoids
+   auto-detection picking a wrong interface) and optionally `self_name = "nas"`.
+3. `sudo chown -R 65532:65532 /volume1/docker/localdns/data` once over SSH.
+4. Container Manager → Project → Create from that folder ("Use existing
+   docker-compose.yml") and start it. It pulls the image.
+5. Join token: `sudo docker exec localdns /localdns server token`.
+
+Updating: `sudo docker compose pull` then `sudo docker compose up -d` in the
+folder (or pin a version tag such as `:0.1` in the compose file).
+
 - Permissions: the image runs as uid 65532. A folder created in File Station
-  belongs to the DSM user, so either set `user:` to that uid:gid or
-  `chown -R 65532:65532` the data folder once.
+  belongs to the DSM user, so either `chown -R 65532:65532` the data folder
+  once (step 3) or set `user:` in the compose file to that user's uid:gid
+  (from `id <dsm-user>`, typically `1026:100`).
+- The GHCR package must be public so the NAS can pull without logging in.
 - Admin from the NAS: `docker exec localdns /localdns names ls` (the token is read from `/data`).
-  Join token: `docker exec localdns /localdns server token`.
-- Recommended `server.conf` on the NAS: `self_ip = "<NAS IP>"` (avoids
-  auto-detection picking a wrong interface) and optionally `self_name = "nas"`.
 - Back up the data folder: losing `tls.key` invalidates every join token.
 
 **Alternative — plain binary** (not the chosen path, kept for reference): copy
-the linux/amd64 binary to `/volume1/localdns/`, and add a DSM Task Scheduler
+the linux/amd64 binary from a release archive to `/volume1/localdns/`, and add a DSM Task Scheduler
 boot-up task (user root) running `localdns server -data-dir /volume1/localdns/data`.
 
 Both: give the NAS a static IP / DHCP reservation; if the DSM firewall is on,
