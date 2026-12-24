@@ -145,6 +145,7 @@ type Agent struct {
 	ipWarn     string
 	suffixWarn string
 	lastWrite  time.Time
+	lastDNSQ   uint64 // DNS query count in the last status.json write
 
 	writeMu sync.Mutex // serialises status.json writes
 }
@@ -704,13 +705,24 @@ func (a *Agent) writeStatus() {
 	}
 	a.mu.Lock()
 	a.lastWrite = time.Now()
+	if st.DNS != nil {
+		a.lastDNSQ = st.DNS.Queries
+	}
 	a.mu.Unlock()
 }
 
+// maybeWriteStatus rewrites status.json when the interval is over, or when
+// the DNS counters moved (then at most once per IP check, ≈ 5 s).
 func (a *Agent) maybeWriteStatus() {
 	a.mu.Lock()
 	due := time.Since(a.lastWrite) >= a.statusInterval()
 	a.mu.Unlock()
+	if !due && a.dns != nil {
+		q := a.dns.Status().Queries
+		a.mu.Lock()
+		due = q != a.lastDNSQ && time.Since(a.lastWrite) >= min(a.opts.IPCheckInterval, a.statusInterval())
+		a.mu.Unlock()
+	}
 	if due {
 		a.writeStatus()
 	}

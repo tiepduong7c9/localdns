@@ -79,12 +79,13 @@ func startAgent(t *testing.T, m *mainNode, stateDir, hostname, ip string) *runni
 	cfg.Listen = "127.0.0.1:0"
 	var dnsAddr string
 	a, err := agent.New(agent.Options{
-		Config:     cfg,
-		Version:    "test",
-		IPSource:   agent.FixedIPSource(netip.MustParseAddr(ip)),
-		Hostname:   func() (string, error) { return hostname, nil },
-		MinBackoff: 50 * time.Millisecond,
-		MaxBackoff: 300 * time.Millisecond,
+		Config:          cfg,
+		Version:         "test",
+		IPSource:        agent.FixedIPSource(netip.MustParseAddr(ip)),
+		Hostname:        func() (string, error) { return hostname, nil },
+		MinBackoff:      50 * time.Millisecond,
+		MaxBackoff:      300 * time.Millisecond,
+		IPCheckInterval: 50 * time.Millisecond,
 		DNS: func(listen string, src agent.Source) (agent.DNSService, error) {
 			s, err := Listen(listen, src, Options{})
 			if err == nil {
@@ -184,9 +185,11 @@ func TestIntegrationResolveAndPropagate(t *testing.T) {
 	if st.DNS == nil || !st.DNS.Up || st.DNS.Listen != a.dns || st.DNS.Queries == 0 || st.DNS.Refused != 1 {
 		t.Errorf("status DNS = %+v", st.DNS)
 	}
-	eventually(t, "status.json has the responder", func() bool {
+	// Counter changes reach status.json soon (IPCheckInterval is 50 ms here),
+	// not only every status interval.
+	eventually(t, "status.json has the responder and its counters", func() bool {
 		fst, err := agent.ReadStatus(st.StateDir)
-		return err == nil && fst.DNS != nil && fst.DNS.Up && fst.DNS.Listen == a.dns
+		return err == nil && fst.DNS != nil && fst.DNS.Up && fst.DNS.Listen == a.dns && fst.DNS.Queries >= st.DNS.Queries
 	})
 
 	// Clean stop: the port is released and status.json says down.
