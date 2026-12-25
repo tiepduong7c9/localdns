@@ -16,19 +16,31 @@ values. Mac commands run from the repo root.
 
 ## 1. Update the main node on the NAS
 
-Copy the new code to the NAS folder you used before (e.g.
-`/volume1/docker/localdns`), **without** the `data` folder (it holds the
-certificate and tokens). From the Mac, if SSH is enabled on the NAS:
+The compose file now pulls the published image
+`ghcr.io/tiepduong7c9/localdns:latest` instead of building from source. Copy
+the new `docker-compose.yml` into the NAS folder you used before (e.g.
+`/volume1/docker/localdns`, with File Station or scp); leave the `data` folder
+alone (it holds the certificate and tokens).
+
+**A. The image is published** (a release tag was pushed, or `edge` for the
+main branch; the GHCR package must be public). Over SSH on the NAS:
+
+```sh
+cd /volume1/docker/localdns && sudo docker compose pull && sudo docker compose up -d
+```
+
+**B. Not published yet:** build the image on the NAS from a copy of the
+source under the same name, so compose uses it instead of pulling. From the
+Mac, if SSH is enabled on the NAS:
 
 ```sh
 rsync -av --exclude .git --exclude data --exclude dist ./ <nas-user>@<NAS-IP>:/volume1/docker/localdns/
 ```
 
-Then rebuild and restart the container. In Container Manager: Project →
-localdns → Action → Build (it restarts the project). Or over SSH on the NAS:
+Then over SSH on the NAS:
 
 ```sh
-cd /volume1/docker/localdns && sudo docker compose up -d --build
+cd /volume1/docker/localdns && sudo docker build -t ghcr.io/tiepduong7c9/localdns:latest . && sudo docker compose up -d
 ```
 
 Check that the discovery responder started (on the NAS, over SSH):

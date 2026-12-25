@@ -1,5 +1,7 @@
 # localdns
 
+[![CI](https://github.com/tiepduong7c9/localdns/actions/workflows/ci.yml/badge.svg)](https://github.com/tiepduong7c9/localdns/actions/workflows/ci.yml)
+
 Stable names for the machines on your LAN — like Tailscale MagicDNS, but
 local only: no cloud, no relays, no tunnel.
 
@@ -36,6 +38,30 @@ See [docs/DESIGN.md](docs/DESIGN.md); real-machine tests are in
   HTTPS with a self-signed certificate pinned through the token, and a
   discovered server is used only if its certificate matches that pin.
 
+## Download
+
+Prebuilt static binaries for Linux and macOS (amd64 and arm64) are on the
+[Releases page](https://github.com/tiepduong7c9/localdns/releases), one
+`localdns_<version>_<os>_<arch>.tar.gz` per platform plus `SHA256SUMS`. For
+example, version 0.1.0 on an Apple Silicon Mac:
+
+```
+curl -LO https://github.com/tiepduong7c9/localdns/releases/download/v0.1.0/localdns_0.1.0_darwin_arm64.tar.gz
+curl -LO https://github.com/tiepduong7c9/localdns/releases/download/v0.1.0/SHA256SUMS
+shasum -a 256 --ignore-missing -c SHA256SUMS
+tar -xzf localdns_0.1.0_darwin_arm64.tar.gz
+./localdns version
+```
+
+On Linux use `sha256sum --ignore-missing -c SHA256SUMS` for the check. Use
+`darwin_amd64` on Intel Macs, `linux_amd64` or `linux_arm64` on Linux. A
+binary downloaded with a browser on macOS is quarantined by Gatekeeper; the
+`curl` download above is not. Then continue with "Install the agent" below.
+
+The main node's Docker image is `ghcr.io/tiepduong7c9/localdns` (linux/amd64
+and linux/arm64), tagged with the release version (`0.1.0`, `0.1`) and
+`latest`; `edge` follows the main branch. See "Synology" below.
+
 ## Build and test
 
 Go 1.27+. One dependency: `golang.org/x/net/dns/dnsmessage` (DNS wire format).
@@ -51,6 +77,11 @@ runner; nothing touches the machine's DNS. `scripts/e2e-linux-hosts.sh` runs a
 real agent in hosts mode inside a throwaway Docker container (see its header).
 `sh scripts/e2e-docker-discovery.sh` tests discovery with real broadcasts
 between containers on a throwaway Docker network.
+
+GitHub Actions (`.github/workflows`) runs gofmt, `go vet` and
+`go test -race` on Linux and macOS for every push and pull request, and
+cross-builds all four release targets. Pushing a tag `vX.Y.Z` builds the
+release archives, creates the GitHub Release and publishes the Docker image.
 
 ## Install the agent on a machine (macOS, Linux with systemd)
 
@@ -191,12 +222,35 @@ use `--server <nas-ip> --admin-token-file <file>` (or `LOCALDNS_ADMIN_TOKEN`).
 
 ## Synology (Docker, Container Manager)
 
-`Dockerfile` + `docker-compose.yml` in this repo: copy the repo to e.g.
-`/volume1/docker/localdns`, create a Container Manager project from that folder,
-and it builds and starts the server with host networking and `./data` as the
-data volume. Details, permissions and admin via `docker exec`: DESIGN.md §12.
+No build and no source code on the NAS: Container Manager pulls the published
+image `ghcr.io/tiepduong7c9/localdns:latest` (amd64 and arm64 NAS models).
 
-Host networking (`network_mode: host`) is required: broadcasts never reach a
-container on Docker's bridge network, and the API address it hands out would
-be the container's. If the DSM firewall is on, allow 7053/tcp and 7054/udp
-from the LAN. The real-LAN test procedure is in [docs/TESTING-M5.md](docs/TESTING-M5.md).
+1. In File Station create a folder, e.g. `/volume1/docker/localdns`, with a
+   `data` subfolder, and put this repo's `docker-compose.yml` in it.
+2. Create `data/server.conf` with at least the NAS's own address (use its real
+   IP), for example `self_ip = "192.168.1.10"` and `self_name = "nas"`, one
+   setting per line.
+3. Over SSH, give the data folder to the container's user (uid 65532) once:
+
+   ```
+   sudo chown -R 65532:65532 /volume1/docker/localdns/data
+   ```
+
+4. Container Manager → Project → Create, path `/volume1/docker/localdns`,
+   "Use existing docker-compose.yml", and start it.
+5. Get the join token for the agents:
+
+   ```
+   sudo docker exec localdns /localdns server token
+   ```
+
+To update later, run `sudo docker compose pull` and then
+`sudo docker compose up -d` over SSH in that folder. Details, the
+alternative of running as your DSM user instead of chown, and admin via
+`docker exec`: DESIGN.md §12.
+
+Host networking (`network_mode: host`, already set in the compose file) is
+required: broadcasts never reach a container on Docker's bridge network, and
+the API address it hands out would be the container's. If the DSM firewall is
+on (Control Panel → Security → Firewall), allow 7053/tcp and 7054/udp from the
+LAN. The real-LAN test procedure is in [docs/TESTING-M5.md](docs/TESTING-M5.md).
