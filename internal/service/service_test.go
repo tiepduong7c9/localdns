@@ -195,9 +195,12 @@ func TestInstallLinux(t *testing.T) {
 	if got := strings.Join(r.run.calls, "\n"); got != want {
 		t.Errorf("calls:\n%s", got)
 	}
-	// Server data in the same dir survives a purge.
+	// Server data in the same (legacy, shared) dir survives a purge, also
+	// a temp file of a state.json write in progress; the agent's go.
 	os.WriteFile(filepath.Join(r.root, "var/lib/localdns/state.json"), []byte("{}"), 0o600)
+	os.WriteFile(filepath.Join(r.root, "var/lib/localdns/.state.json.tmp-123"), []byte("{}"), 0o600)
 	os.WriteFile(filepath.Join(r.root, "var/lib/localdns/map.json"), []byte("{}"), 0o644)
+	os.WriteFile(filepath.Join(r.root, "var/lib/localdns/.agent.json.tmp-456"), []byte("{}"), 0o600)
 	r.run.calls = nil
 	if err := r.env.Uninstall(context.Background(), Uninstall{ConfigPath: confPath, StateDir: "/var/lib/localdns", Purge: true}); err != nil {
 		t.Fatal(err)
@@ -208,8 +211,11 @@ func TestInstallLinux(t *testing.T) {
 	if r.exists(UnitPath) || r.exists(BinaryPath) || r.exists("var/lib/localdns/map.json") {
 		t.Error("left files")
 	}
-	if !r.exists("var/lib/localdns/state.json") {
+	if !r.exists("var/lib/localdns/state.json") || !r.exists("var/lib/localdns/.state.json.tmp-123") {
 		t.Error("purge deleted a file it does not own")
+	}
+	if r.exists("var/lib/localdns/.agent.json.tmp-456") {
+		t.Error("purge left the agent's temp file")
 	}
 }
 

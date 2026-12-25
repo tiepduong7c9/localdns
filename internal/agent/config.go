@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -46,6 +47,17 @@ type Config struct {
 	DiscoveryPort   int           // main node's discovery port (UDP), default 7054; used only without Server
 }
 
+// Agent state dirs on Linux. Since v0.2 the agent has its own dir, so it
+// never shares the main node's data dir (/var/lib/localdns: owned by the
+// server's user, mode 0700, the only path its sandboxed unit may write)
+// when both run on one machine. Agents installed before keep using the
+// legacy dir (their identity is in it): see linuxStateDir.
+const (
+	LinuxStateDir       = "/var/lib/localdns-agent"
+	LegacyLinuxStateDir = "/var/lib/localdns"
+	DarwinStateDir      = "/Library/Application Support/localdns"
+)
+
 // DefaultStateDir is the platform's agent state dir. LOCALDNS_STATE_DIR
 // overrides it (unprivileged runs, tests).
 func DefaultStateDir() string {
@@ -53,10 +65,47 @@ func DefaultStateDir() string {
 		return d
 	}
 	if runtime.GOOS == "darwin" {
-		return "/Library/Application Support/localdns"
+		return DarwinStateDir
 	}
-	return "/var/lib/localdns"
+	return linuxStateDir("/")
 }
+
+// preferredStateDir is DefaultStateDir without the legacy fallback: what a
+// new installation uses. install writes state_dir to agent.conf whenever
+// the dir differs from it, so a legacy agent gets its dir pinned.
+func preferredStateDir() string {
+	if d := os.Getenv("LOCALDNS_STATE_DIR"); d != "" {
+		return d
+	}
+	if runtime.GOOS == "darwin" {
+		return DarwinStateDir
+	}
+	return LinuxStateDir
+}
+
+// linuxStateDir returns LinuxStateDir, or the legacy dir if an agent
+// identity or installation is there and none in the new dir (an agent
+// installed by an earlier version keeps its node ID). The main node's own
+// files (state.json, tokens) do not count. root is "/" except in tests.
+func linuxStateDir(root string) string {
+	has := func(dir, file string) bool {
+		_, err := os.Stat(filepath.Join(root, dir, file))
+		return err == nil
+	}
+	if has(LinuxStateDir, StateFile) {
+		return LinuxStateDir
+	}
+	for _, f := range []string{StateFile, installManifest} {
+		if has(LegacyLinuxStateDir, f) {
+			return LegacyLinuxStateDir
+		}
+	}
+	return LinuxStateDir
+}
+
+// installManifest is service.ManifestFile (install.json; not imported to
+// avoid a dependency cycle).
+const installManifest = "install.json"
 
 // DefaultConfig returns the built-in defaults.
 func DefaultConfig() Config {
@@ -113,7 +162,7 @@ func FormatConfig(c Config) string {
 	if c.Heartbeat > 0 {
 		fmt.Fprintf(&b, "%-18s = %s\n", "heartbeat", c.Heartbeat)
 	}
-	if c.StateDir != "" && c.StateDir != DefaultStateDir() {
+	if c.StateDir != "" && c.StateDir != preferredStateDir() {
 		kv("state_dir", c.StateDir)
 	}
 	if c.DiscoveryPort != 0 && c.DiscoveryPort != discovery.DefaultPort {

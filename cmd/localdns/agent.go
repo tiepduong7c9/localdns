@@ -177,7 +177,8 @@ var errAgentNotRunning = errors.New("the agent is installed but not running")
 
 // installedAgent reports whether an agent is installed (or has run) on this
 // machine, and the newest modification time of its marker files. A bare
-// state dir does not count: on Linux it is also the main node's data dir.
+// state dir does not count: a legacy Linux agent dir (/var/lib/localdns)
+// is also the main node's data dir.
 func installedAgent(stateDir string) (bool, time.Time) {
 	var newest time.Time
 	found := false

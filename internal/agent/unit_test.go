@@ -6,11 +6,13 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/service"
 	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
@@ -320,5 +322,62 @@ func TestDialIPSourceLoopbackFallback(t *testing.T) {
 	ip, err = DialIPSource(ctx, "127.0.0.1:7053")
 	if err != nil || !ip.IsLoopback() {
 		t.Fatalf("no LAN address: got %v, %v; want the loopback address (status then warns)", ip, err)
+	}
+}
+
+// Linux: the agent has its own state dir; an agent installed by an earlier
+// version (identity in /var/lib/localdns) keeps its dir; the main node's
+// files there do not count.
+func TestLinuxStateDir(t *testing.T) {
+	root := t.TempDir()
+	put := func(dir, file string) {
+		p := filepath.Join(root, dir, file)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		os.WriteFile(p, []byte("{}"), 0o600)
+	}
+	if got := linuxStateDir(root); got != LinuxStateDir {
+		t.Errorf("fresh machine: %s", got)
+	}
+	put(LegacyLinuxStateDir, "state.json")
+	put(LegacyLinuxStateDir, "admin.token")
+	if got := linuxStateDir(root); got != LinuxStateDir {
+		t.Errorf("main node only: %s", got)
+	}
+	put(LegacyLinuxStateDir, "install.json")
+	if got := linuxStateDir(root); got != LegacyLinuxStateDir {
+		t.Errorf("legacy install: %s", got)
+	}
+	put(LinuxStateDir, StateFile)
+	if got := linuxStateDir(root); got != LinuxStateDir {
+		t.Errorf("both: the new dir wins: %s", got)
+	}
+
+	root = t.TempDir()
+	put(LegacyLinuxStateDir, StateFile)
+	if got := linuxStateDir(root); got != LegacyLinuxStateDir {
+		t.Errorf("legacy identity only: %s", got)
+	}
+}
+
+// install writes state_dir whenever it is not the preferred default, so a
+// legacy agent's dir is pinned in agent.conf.
+func TestFormatConfigPinsLegacyStateDir(t *testing.T) {
+	t.Setenv("LOCALDNS_STATE_DIR", "")
+	c := DefaultConfig()
+	c.JoinToken = token.New(token.Join, make([]byte, token.FingerprintLen)).String()
+	c.StateDir = preferredStateDir()
+	if strings.Contains(FormatConfig(c), "state_dir") {
+		t.Errorf("preferred dir written:\n%s", FormatConfig(c))
+	}
+	c.StateDir = LegacyLinuxStateDir
+	if runtime.GOOS == "darwin" {
+		c.StateDir = "/some/where"
+	}
+	out := FormatConfig(c)
+	if !strings.Contains(out, `state_dir          = "`+c.StateDir+`"`) {
+		t.Errorf("legacy dir not pinned:\n%s", out)
+	}
+	if installManifest != service.ManifestFile {
+		t.Errorf("installManifest %q != service.ManifestFile %q", installManifest, service.ManifestFile)
 	}
 }

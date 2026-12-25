@@ -320,6 +320,17 @@ type Uninstall struct {
 // Agent state files, deleted on --purge.
 var stateFiles = []string{"agent.json", "map.json", "status.json", "applied.json", ManifestFile}
 
+// isAgentTemp reports whether name is a temp file of an atomic write of
+// one of the agent's state files (fsutil.WriteFileAtomic: ".<file>.tmp-*").
+func isAgentTemp(name string) bool {
+	for _, f := range stateFiles {
+		if strings.HasPrefix(name, "."+f+".tmp-") {
+			return true
+		}
+	}
+	return false
+}
+
 // Uninstall stops the service, undoes every recorded DNS change, removes
 // what install put in place and, with Purge, the config and state. It goes
 // on after errors and returns them all.
@@ -401,8 +412,11 @@ func (e Env) Uninstall(ctx context.Context, u Uninstall) error {
 		os.Remove(filepath.Join(dir, f))
 	}
 	if entries, err := os.ReadDir(dir); err == nil {
-		for _, ent := range entries { // leftover temp files of atomic writes
-			if strings.HasPrefix(ent.Name(), ".") && strings.Contains(ent.Name(), ".tmp-") {
+		// Leftover temp files of the agent's own atomic writes only: on a
+		// main node with a legacy shared state dir, the server's temp files
+		// (".state.json.tmp-…", possibly being written right now) stay.
+		for _, ent := range entries {
+			if isAgentTemp(ent.Name()) {
 				os.Remove(filepath.Join(dir, ent.Name()))
 			}
 		}
