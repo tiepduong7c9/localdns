@@ -83,8 +83,20 @@ func TestDiscoverCommand(t *testing.T) {
 			t.Errorf("silent: hint lacks %q:\n%s", w, out)
 		}
 	}
-	if strings.Contains(out, "try --target") {
-		t.Errorf("silent with --target: should not suggest --target again:\n%s", out)
+	if strings.Contains(out, "try --target") || strings.Contains(out, "firewall-cmd") {
+		t.Errorf("silent with --target: should not suggest --target or the reply firewall rule:\n%s", out)
+	}
+
+	// Broadcast mode: the hint also names the agent-side firewall (firewalld
+	// drops replies to broadcasts) with both fixes.
+	var buf strings.Builder
+	printNoAnswerHint(&buf, false)
+	for _, w := range []string{"try --target", "THIS machine's firewall", "firewalld", "--server <main-node-IP>",
+		`sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source-port port="7054" protocol="udp" accept'`,
+		"sudo firewall-cmd --reload"} {
+		if !strings.Contains(buf.String(), w) {
+			t.Errorf("broadcast hint lacks %q:\n%s", w, buf.String())
+		}
 	}
 
 	if _, _, code := runCLI(t, "discover", "--target", "nas.lan"); code != 2 {

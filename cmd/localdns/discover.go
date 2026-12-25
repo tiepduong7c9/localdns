@@ -187,6 +187,14 @@ func printNoAnswerHint(w io.Writer, targeted bool) {
 		fmt.Fprintln(w, "  - the --target address is the main node's LAN IP and the port is its discovery port (7054)")
 	} else {
 		fmt.Fprintln(w, "  - broadcasts reach it: try --target <main-node-IP> to ask it directly (works across routers/VLANs too)")
+		// A unicast reply to a broadcast query matches no connection-tracking
+		// entry, so stateful host firewalls drop it (--target is unaffected).
+		fmt.Fprintln(w, "  - THIS machine's firewall lets the answer in: a reply to a broadcast does not match the")
+		fmt.Fprintln(w, "    outgoing query, so stateful firewalls such as firewalld (Fedora, RHEL) drop it. If")
+		fmt.Fprintln(w, "    --target <main-node-IP> works, either install with --server <main-node-IP> (no discovery),")
+		fmt.Fprintln(w, "    or allow replies from port 7054 (firewalld):")
+		fmt.Fprintln(w, `      sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source-port port="7054" protocol="udp" accept'`)
+		fmt.Fprintln(w, "      sudo firewall-cmd --reload")
 	}
 }
 
