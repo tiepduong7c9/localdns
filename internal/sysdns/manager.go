@@ -36,7 +36,7 @@ const (
 // Hooks run once after a batch of changes.
 const (
 	HookFlushMDNS      = "flush-mdns"      // dscacheutil -flushcache; killall -HUP mDNSResponder
-	HookReloadResolved = "reload-resolved" // systemctl reload-or-restart systemd-resolved
+	HookReloadResolved = "reload-resolved" // systemctl [--no-block] reload-or-restart systemd-resolved
 )
 
 // Change is one recorded system change.
@@ -283,7 +283,7 @@ func (m *Manager) Apply(ctx context.Context, d Desired) error {
 			hooks[c.Hook] = true
 		}
 	}
-	errs = append(errs, m.runHooks(ctx, hooks)...)
+	errs = append(errs, m.runHooks(ctx, hooks, true)...)
 
 	// 3. Check; a failed check a hook can fix (resolved not reloaded after a
 	// crash, say) gets that hook, at most once per retryEvery so a check
@@ -310,7 +310,7 @@ func (m *Manager) Apply(ctx context.Context, d Desired) error {
 		}
 	}
 	if len(retry) > 0 {
-		errs = append(errs, m.runHooks(ctx, retry)...)
+		errs = append(errs, m.runHooks(ctx, retry, true)...)
 		checks = m.verify(ctx, d)
 	}
 	err := errors.Join(errs...)
@@ -388,7 +388,7 @@ func (m *Manager) undoAll(ctx context.Context, keepHosts bool) error {
 			errs = append(errs, err)
 		}
 	}
-	errs = append(errs, m.runHooks(ctx, hooks)...)
+	errs = append(errs, m.runHooks(ctx, hooks, false)...)
 	return errors.Join(errs...)
 }
 
@@ -498,10 +498,20 @@ func (m *Manager) undo(ctx context.Context, c Change) error {
 	return fmt.Errorf("unknown change kind %q in %s", c.Kind, AppliedFile)
 }
 
-func (m *Manager) runHooks(ctx context.Context, hooks map[string]bool) []error {
+// runHooks runs the hooks of changed entries. wait = false (removing
+// changes: agent stop, cleanup) queues the resolved reload without waiting
+// for it: the agent unit is ordered After=systemd-resolved, so while the
+// agent's own stop job runs, systemd holds a resolved restart until the
+// agent has exited, and a blocking systemctl would deadlock until its
+// timeout. The drop-in is already gone, so the reload can finish later.
+func (m *Manager) runHooks(ctx context.Context, hooks map[string]bool, wait bool) []error {
 	var errs []error
 	if hooks[HookReloadResolved] {
-		if _, err := m.env.Run.Run(ctx, "", "systemctl", "reload-or-restart", "systemd-resolved"); err != nil {
+		args := []string{"reload-or-restart", "systemd-resolved"}
+		if !wait {
+			args = append([]string{"--no-block"}, args...)
+		}
+		if _, err := m.env.Run.Run(ctx, "", "systemctl", args...); err != nil {
 			errs = append(errs, err)
 		}
 	}

@@ -275,7 +275,7 @@ func TestResolvedApplyStop(t *testing.T) {
 		t.Errorf("drop-in %q", got)
 	}
 	calls := r.run.take()
-	if !hasCall(calls, "systemctl reload-or-restart systemd-resolved") || hasCall(calls, "dscacheutil") {
+	if !hasCall(calls, "systemctl reload-or-restart systemd-resolved") || hasCall(calls, "dscacheutil") { // apply waits: checks follow
 		t.Errorf("calls %q", calls)
 	}
 	if st := m.Status(); !st.Healthy {
@@ -293,8 +293,10 @@ func TestResolvedApplyStop(t *testing.T) {
 	if r.exists("etc/systemd/resolved.conf.d") {
 		t.Error("drop-in dir left")
 	}
-	if !hasCall(r.run.take(), "systemctl reload-or-restart systemd-resolved") {
-		t.Error("no reload on stop")
+	// Stop queues the reload (--no-block): waiting would deadlock against
+	// the agent's own stop job (the unit is After=systemd-resolved).
+	if !hasCall(r.run.take(), "systemctl --no-block reload-or-restart systemd-resolved") {
+		t.Error("no non-blocking reload on stop")
 	}
 }
 

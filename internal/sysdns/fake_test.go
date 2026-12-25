@@ -52,7 +52,7 @@ func (f *fakeRunner) Run(_ context.Context, stdin, name string, args ...string) 
 		return f.scutil(stdin), nil
 	case name == "scutil" && len(args) == 1 && args[0] == "--dns":
 		return f.scutilDNS(), nil
-	case name == "systemctl" && strings.Join(args, " ") == "reload-or-restart systemd-resolved":
+	case name == "systemctl" && strings.TrimPrefix(strings.Join(args, " "), "--no-block ") == "reload-or-restart systemd-resolved":
 		f.resolvedDNS, f.resolvedDom = "", ""
 		data, err := os.ReadFile(filepath.Join(f.root, ResolvedDropIn))
 		if err == nil {
