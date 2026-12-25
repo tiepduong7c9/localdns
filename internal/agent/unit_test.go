@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"net/netip"
 	"os"
@@ -299,5 +300,25 @@ func TestBackoff(t *testing.T) {
 	b.reset()
 	if d := b.next(); d > time.Second {
 		t.Errorf("after reset: %v", d)
+	}
+}
+
+// With the main node on this machine (server 127.0.0.1) the UDP trick
+// yields a loopback address; DialIPSource falls back to the LAN address.
+func TestDialIPSourceLoopbackFallback(t *testing.T) {
+	old := lanIP
+	t.Cleanup(func() { lanIP = old })
+	ctx := context.Background()
+
+	lanIP = func(context.Context) (netip.Addr, error) { return netip.MustParseAddr("192.168.1.220"), nil }
+	ip, err := DialIPSource(ctx, "127.0.0.1:7053")
+	if err != nil || ip.String() != "192.168.1.220" {
+		t.Fatalf("loopback server: got %v, %v; want the LAN address", ip, err)
+	}
+
+	lanIP = func(context.Context) (netip.Addr, error) { return netip.Addr{}, errors.New("no LAN") }
+	ip, err = DialIPSource(ctx, "127.0.0.1:7053")
+	if err != nil || !ip.IsLoopback() {
+		t.Fatalf("no LAN address: got %v, %v; want the loopback address (status then warns)", ip, err)
 	}
 }

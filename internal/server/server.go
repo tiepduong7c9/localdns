@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +22,7 @@ import (
 	"github.com/tiepduong7c9/localdns/internal/certs"
 	"github.com/tiepduong7c9/localdns/internal/discovery"
 	"github.com/tiepduong7c9/localdns/internal/fsutil"
+	"github.com/tiepduong7c9/localdns/internal/netutil"
 	"github.com/tiepduong7c9/localdns/internal/registry"
 	"github.com/tiepduong7c9/localdns/internal/token"
 )
@@ -168,53 +168,7 @@ func (s *Server) selfIP() (netip.Addr, error) {
 	if ap, err := s.cfg.advertise(apipkg.DefaultPort); err == nil && ap.IsValid() {
 		return ap.Addr(), nil
 	}
-	return detectLANIP()
-}
-
-// detectLANIP returns the first private IPv4 address on an up, non-loopback
-// interface, skipping typical container/VPN bridges.
-func detectLANIP() (netip.Addr, error) {
-	ifaces, err := net.Interfaces()
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	skip := []string{"docker", "br-", "veth", "virbr", "tun", "tap", "utun", "tailscale", "wg", "lxc", "cni", "flannel"}
-	var fallback netip.Addr
-	for _, ifc := range ifaces {
-		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		skipped := false
-		for _, p := range skip {
-			if strings.HasPrefix(ifc.Name, p) {
-				skipped = true
-			}
-		}
-		if skipped {
-			continue
-		}
-		addrs, _ := ifc.Addrs()
-		for _, a := range addrs {
-			pfx, err := netip.ParsePrefix(a.String())
-			if err != nil {
-				continue
-			}
-			ip := pfx.Addr().Unmap()
-			if !ip.Is4() || ip.IsLoopback() || ip.IsLinkLocalUnicast() {
-				continue
-			}
-			if ip.IsPrivate() {
-				return ip, nil
-			}
-			if !fallback.IsValid() {
-				fallback = ip
-			}
-		}
-	}
-	if fallback.IsValid() {
-		return fallback, nil
-	}
-	return netip.Addr{}, errors.New("no IPv4 address found")
+	return netutil.LANIP(context.Background())
 }
 
 // JoinToken returns the current join token.

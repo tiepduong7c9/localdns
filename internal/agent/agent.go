@@ -21,6 +21,7 @@ import (
 	"github.com/tiepduong7c9/localdns/internal/api"
 	"github.com/tiepduong7c9/localdns/internal/client"
 	"github.com/tiepduong7c9/localdns/internal/discovery"
+	"github.com/tiepduong7c9/localdns/internal/netutil"
 	"github.com/tiepduong7c9/localdns/internal/sysdns"
 	"github.com/tiepduong7c9/localdns/internal/token"
 )
@@ -43,6 +44,12 @@ type IPSource func(ctx context.Context, server string) (netip.Addr, error)
 
 // DialIPSource finds the local address the OS would use to reach server by
 // "connecting" a UDP socket (no packet is sent). Portable across macOS and Linux.
+//
+// If that is a loopback address (the main node runs on this machine and
+// `server` is 127.0.0.1), it returns the machine's LAN address instead
+// (default-route source, else the first private address on a LAN
+// interface; netutil.LANIP). Only if none is found does it return the
+// loopback address, which the server rejects (status then says to set ip).
 func DialIPSource(ctx context.Context, server string) (netip.Addr, error) {
 	var d net.Dialer
 	c, err := d.DialContext(ctx, "udp4", server)
@@ -58,8 +65,17 @@ func DialIPSource(ctx context.Context, server string) (netip.Addr, error) {
 	if !ok {
 		return netip.Addr{}, fmt.Errorf("bad local address %v", ua.IP)
 	}
-	return ip.Unmap(), nil
+	ip = ip.Unmap()
+	if ip.IsLoopback() {
+		if lan, err := lanIP(ctx); err == nil {
+			return lan, nil
+		}
+	}
+	return ip, nil
 }
+
+// lanIP finds the machine's LAN address (a variable for tests).
+var lanIP = netutil.LANIP
 
 // FixedIPSource always returns ip (config `ip = …`).
 func FixedIPSource(ip netip.Addr) IPSource {
@@ -829,7 +845,7 @@ func (a *Agent) checkIP(ctx context.Context) bool {
 	ip = ip.Unmap()
 	a.ipWarn = ""
 	if ip.IsLoopback() {
-		a.ipWarn = fmt.Sprintf("local IP %s is a loopback address (server on this machine?); the server rejects it — set ip in agent.conf", ip)
+		a.ipWarn = fmt.Sprintf("local IP %s is a loopback address and no LAN address was found; the server rejects it — set ip in agent.conf", ip)
 	}
 	if ip == a.ip {
 		return false
