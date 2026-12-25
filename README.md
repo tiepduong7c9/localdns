@@ -26,7 +26,8 @@ See [docs/DESIGN.md](docs/DESIGN.md); real-machine tests are in
 
 ## How it works
 
-- A **main node** (a Synology NAS with a static IP, in Docker) runs `localdns server`
+- A **main node** with a static IP (a Synology NAS in Docker, or a Proxmox LXC
+  container, see below) runs `localdns server`
   and holds the registry of names → IPs.
 - Every other machine runs `localdns agent` (M2+). The agent registers its hostname
   and LAN IP, keeps the full name map in sync (changes arrive in seconds), caches
@@ -254,3 +255,11 @@ required: broadcasts never reach a container on Docker's bridge network, and
 the API address it hands out would be the container's. If the DSM firewall is
 on (Control Panel → Security → Firewall), allow 7053/tcp and 7054/udp from the
 LAN. The real-LAN test procedure is in [docs/TESTING-M5.md](docs/TESTING-M5.md).
+
+## Proxmox LXC (native, systemd)
+
+The main node can also run as a plain binary under systemd, for example in a
+small unprivileged Ubuntu or Debian container on Proxmox with a static IP.
+The hardened unit file is `packaging/systemd/localdns-server.service`; the
+step-by-step guide (template, container, firewall, user, data dir, checks,
+backups) is [docs/DEPLOY-PROXMOX.md](docs/DEPLOY-PROXMOX.md).

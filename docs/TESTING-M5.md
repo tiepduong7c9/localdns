@@ -1,10 +1,18 @@
-# M5 real-LAN test: discovery (NAS in Docker + this Mac)
+# M5 real-LAN test: discovery (main node + this Mac)
 
-**Status:** not run yet. Automated tests pass, including real broadcasts
+**Status:** partly run (2026-12-25) with the main node as a native systemd
+service in a Proxmox LXC: `install` without `--server` found it by broadcast
+and verified its certificate. Automated tests pass, including real broadcasts
 between containers on a Docker bridge network (`scripts/e2e-docker-discovery.sh`).
-What still needs your LAN: the Synology container receiving broadcasts with
-host networking, and macOS sending them out of the right interface while
-Tailscale is connected.
+
+The main node can be **Docker on the NAS** (step 1 below) or **native in a
+Proxmox LXC container** ([DEPLOY-PROXMOX.md](DEPLOY-PROXMOX.md); then skip
+step 1, use the container's IP for `<NAS-IP>`, and in steps 1 and 6 use
+`localdns status --data-dir /var/lib/localdns`, `localdns server token --data-dir /var/lib/localdns`,
+`systemctl stop localdns-server` / `systemctl start localdns-server` and
+`journalctl -u localdns-server` in the container instead of the `docker` commands).
+What the test checks: the main node receiving broadcasts, and macOS sending
+them out of the right interface while Tailscale is connected.
 
 About 15 minutes (plus 3 minutes of waiting in step 6). It installs the agent
 on this Mac, which changes system DNS while it runs, like the M4 test;

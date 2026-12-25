@@ -1,0 +1,37 @@
+# localdns main node as a native systemd service (Linux, e.g. a Proxmox LXC).
+# Install: docs/DEPLOY-PROXMOX.md. Expects the binary in /usr/local/bin, a
+# system user "localdns" and /var/lib/localdns (0700, owned by localdns) with
+# an optional server.conf in it.
+[Unit]
+Description=localdns main node (LAN names and discovery)
+Documentation=https://github.com/tiepduong7c9/localdns
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=localdns
+Group=localdns
+ExecStart=/usr/local/bin/localdns server -data-dir /var/lib/localdns
+Restart=on-failure
+RestartSec=5s
+UMask=0077
+
+# Sandboxing. The server only needs its data dir and unprivileged ports
+# (7053/tcp API, 7054/udp discovery). If the service fails with
+# status=226/NAMESPACE in an LXC container, enable the container's
+# "nesting" feature (see docs/DEPLOY-PROXMOX.md).
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/localdns
+PrivateTmp=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictRealtime=yes
+
+[Install]
+WantedBy=multi-user.target
