@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/tiepduong7c9/localdns/internal/agent"
 	"github.com/tiepduong7c9/localdns/internal/dnsserver"
+	"github.com/tiepduong7c9/localdns/internal/service"
 	"github.com/tiepduong7c9/localdns/internal/sysdns"
 )
 
@@ -139,10 +142,19 @@ func cmdStatus(args []string, w io.Writer) error {
 		haveAgent = true
 	}
 
+	// Installed, but no status.json yet: just started, or not running.
+	var result error
+	if !haveAgent {
+		if ok, at := installedAgent(*stateDir); ok {
+			haveAgent = true
+			result = printAgentNoStatus(w, *stateDir, at, time.Now())
+		}
+	}
+
 	c, err := af.client()
 	if err != nil {
 		if haveAgent {
-			return nil // agent machine without admin access: agent section only
+			return result // agent machine without admin access: agent section only
 		}
 		return err
 	}
@@ -151,7 +163,52 @@ func cmdStatus(args []string, w io.Writer) error {
 	}
 	ctx, cancel := withTimeout()
 	defer cancel()
-	return printServerStatus(ctx, w, c)
+	if err := printServerStatus(ctx, w, c); err != nil {
+		return err
+	}
+	return result
+}
+
+// agentStartGrace is how long after install an agent without status.json
+// counts as "starting" rather than "not running".
+var agentStartGrace = time.Minute
+
+var errAgentNotRunning = errors.New("the agent is installed but not running")
+
+// installedAgent reports whether an agent is installed (or has run) on this
+// machine, and the newest modification time of its marker files. A bare
+// state dir does not count: on Linux it is also the main node's data dir.
+func installedAgent(stateDir string) (bool, time.Time) {
+	var newest time.Time
+	found := false
+	for _, p := range []string{
+		filepath.Join(sysRoot, agent.DefaultConfigPath),
+		filepath.Join(sysRoot, service.ServiceFile(runtime.GOOS)),
+		filepath.Join(stateDir, service.ManifestFile),
+		filepath.Join(stateDir, agent.StateFile),
+	} {
+		if fi, err := os.Stat(p); err == nil {
+			found = true
+			if fi.ModTime().After(newest) {
+				newest = fi.ModTime()
+			}
+		}
+	}
+	return found, newest
+}
+
+func printAgentNoStatus(w io.Writer, stateDir string, installed, now time.Time) error {
+	if now.Sub(installed) < agentStartGrace {
+		fmt.Fprintln(w, "agent:      starting (no status yet) — try again in a few seconds")
+		return nil
+	}
+	fmt.Fprintf(w, "agent:      installed, but not running (no %s in %s)\n", agent.StatusFile, stateDir)
+	if runtime.GOOS == "darwin" {
+		fmt.Fprintf(w, "  check:  sudo launchctl print system/%s  and  tail %s\n", service.Label, service.LogPath)
+	} else {
+		fmt.Fprintf(w, "  check:  systemctl status %s  and  journalctl -u %s\n", service.UnitName, service.UnitName)
+	}
+	return errAgentNotRunning
 }
 
 func printAgentStatus(w io.Writer, st agent.Status, now time.Time) {

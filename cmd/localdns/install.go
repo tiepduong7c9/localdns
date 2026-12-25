@@ -153,11 +153,36 @@ func cmdInstall(args []string, stdout io.Writer) error {
 		checkMainNode(stdout, cfg, jt.Fingerprint)
 	}
 	fmt.Fprintln(stdout, "Installing the localdns agent:")
+	started := time.Now()
 	if err := env.Install(context.Background(), in); err != nil {
 		return err
 	}
+	waitAgentStarted(stdout, cfg.StateDir, started)
 	fmt.Fprintf(stdout, "\nDone. Check it with:  localdns status\nRemove everything with:  sudo localdns uninstall\n")
 	return nil
+}
+
+// startWait is how long install waits for the new agent's first status.
+var startWait = 5 * time.Second
+
+// waitAgentStarted waits until an agent started after `since` reports its
+// status, so `localdns status` right after install has something to show.
+func waitAgentStarted(w io.Writer, stateDir string, since time.Time) {
+	const step = 200 * time.Millisecond
+	for waited := time.Duration(0); ; waited += step {
+		st, err := agent.ReadStatus(stateDir)
+		// Started is compared with second slack: an old status.json from a
+		// previous run (re-install) must not count.
+		if err == nil && st.Liveness(time.Now()) == agent.Alive && !st.Started.Before(since.Add(-time.Second)) {
+			fmt.Fprintf(w, "  - agent running (pid %d)\n", st.PID)
+			return
+		}
+		if waited >= startWait {
+			fmt.Fprintf(w, "  - the agent has not reported its status after %v; it may still be starting\n", startWait)
+			return
+		}
+		sleep(step)
+	}
 }
 
 // checkMainNode tells the user whether the main node can be reached now:

@@ -208,3 +208,67 @@ func TestStatusShowsDiscovery(t *testing.T) {
 		}
 	}
 }
+
+// Right after install the agent may not have written status.json yet:
+// status must say so instead of failing on the missing admin token.
+func TestStatusInstalledWithoutStatusFile(t *testing.T) {
+	state, data := t.TempDir(), t.TempDir()
+	manifest := filepath.Join(state, "install.json")
+	os.WriteFile(manifest, []byte("{}"), 0o644)
+
+	out, errOut, code := runCLI(t, "status", "--state-dir", state, "--data-dir", data)
+	if code != 0 || !strings.Contains(out, "agent:      starting (no status yet)") || strings.Contains(out+errOut, "admin token") {
+		t.Errorf("fresh install: code %d out %q err %q", code, out, errOut)
+	}
+
+	old := time.Now().Add(-2 * agentStartGrace)
+	os.Chtimes(manifest, old, old)
+	out, errOut, code = runCLI(t, "status", "--state-dir", state, "--data-dir", data)
+	if code != 1 || !strings.Contains(out, "installed, but not running") || !strings.Contains(errOut, "not running") ||
+		strings.Contains(out+errOut, "admin token") {
+		t.Errorf("stale install: code %d out %q err %q", code, out, errOut)
+	}
+
+	// The agent's identity file alone also marks an agent machine.
+	os.Remove(manifest)
+	os.WriteFile(filepath.Join(state, agent.StateFile), []byte("{}"), 0o600)
+	if out, errOut, _ = runCLI(t, "status", "--state-dir", state, "--data-dir", data); strings.Contains(out+errOut, "admin token") {
+		t.Errorf("agent.json present: out %q err %q", out, errOut)
+	}
+
+	// No agent at all (only a state dir, as on a Linux main node): the
+	// main-node section and its admin-token error remain.
+	_, errOut, code = runCLI(t, "status", "--state-dir", t.TempDir(), "--data-dir", data)
+	if code != 1 || !strings.Contains(errOut, "admin token") {
+		t.Errorf("no agent: code %d err %q", code, errOut)
+	}
+}
+
+func TestWaitAgentStarted(t *testing.T) {
+	oldSleep, oldWait := sleep, startWait
+	sleep, startWait = func(time.Duration) {}, time.Second
+	t.Cleanup(func() { sleep, startWait = oldSleep, oldWait })
+	state := t.TempDir()
+	since := time.Now()
+	var b strings.Builder
+
+	waitAgentStarted(&b, state, since)
+	if !strings.Contains(b.String(), "has not reported its status") {
+		t.Errorf("no status: %q", b.String())
+	}
+
+	// A status.json left by the previous run does not count.
+	b.Reset()
+	writeStatusFile(t, state, agent.Status{Running: true, PID: os.Getpid(), Started: since.Add(-time.Hour), Updated: time.Now(), StatusIntervalS: 30})
+	waitAgentStarted(&b, state, since)
+	if !strings.Contains(b.String(), "has not reported") {
+		t.Errorf("old status: %q", b.String())
+	}
+
+	b.Reset()
+	writeStatusFile(t, state, agent.Status{Running: true, PID: os.Getpid(), Started: since, Updated: time.Now(), StatusIntervalS: 30})
+	waitAgentStarted(&b, state, since)
+	if !strings.Contains(b.String(), "agent running (pid") {
+		t.Errorf("fresh status: %q", b.String())
+	}
+}
