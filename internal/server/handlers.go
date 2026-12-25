@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/netutil"
 	"github.com/tiepduong7c9/localdns/internal/registry"
 	"github.com/tiepduong7c9/localdns/internal/token"
 )
@@ -189,17 +190,38 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 	n, v, err := s.reg.Register(registry.RegisterParams{
 		NodeID: req.NodeID, Hostname: req.Hostname, RequestedName: req.RequestedName,
 		IP: req.IP, OS: req.OS, Version: req.Version, KeyHash: key.Hash(),
+		Local: s.isLocal(remoteIP(r)),
 	})
 	if err != nil {
 		s.writeRegistryError(w, err)
 		return
 	}
 	warn := registry.Warning(&n)
-	s.log.Info("node registered", "id", n.ID, "name", n.Name, "ip", n.IP, "hostname", n.Hostname, "warning", warn)
+	if n.Self {
+		s.log.Info("agent on this machine linked to the main node's own record", "id", n.ID, "name", n.Name, "ip", n.IP)
+	} else {
+		s.log.Info("node registered", "id", n.ID, "name", n.Name, "ip", n.IP, "hostname", n.Hostname, "warning", warn)
+	}
 	writeJSON(w, http.StatusOK, api.RegisterResponse{
 		NodeKey: key.String(), Name: n.Name, FQDN: n.Name + "." + s.cfg.Suffix, Preferred: n.Preferred,
 		Warning: warn, HeartbeatS: int(s.cfg.Heartbeat / time.Second), MapVersion: v, Epoch: s.reg.Epoch(),
+		MainNode: n.Self, IP: n.IP,
 	})
+}
+
+// isLocal reports whether a client address belongs to this machine
+// (loopback or one of its interface addresses): an agent running next to
+// the server. A peer elsewhere cannot complete a TCP handshake with such a
+// source address, and the join token is required anyway.
+func (s *Server) isLocal(ip netip.Addr) bool {
+	if ip.IsLoopback() {
+		return true
+	}
+	ifs, err := s.localAddrs()
+	if err != nil {
+		return false
+	}
+	return netutil.IsLocal(ip, ifs)
 }
 
 func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, id string) {
@@ -219,7 +241,8 @@ func (s *Server) handleHeartbeat(w http.ResponseWriter, r *http.Request, id stri
 		s.writeRegistryError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, api.HeartbeatResponse{Name: n.Name, Warning: registry.Warning(&n), MapVersion: v, Epoch: s.reg.Epoch()})
+	writeJSON(w, http.StatusOK, api.HeartbeatResponse{Name: n.Name, Warning: registry.Warning(&n), MapVersion: v,
+		Epoch: s.reg.Epoch(), MainNode: n.Self, IP: n.IP})
 }
 
 // handleMap serves GET /v1/map?since=N&epoch=E&wait=S. It returns the map at
@@ -272,11 +295,19 @@ func (s *Server) handleMap(w http.ResponseWriter, r *http.Request, _ string) {
 }
 
 func (s *Server) handleDeregister(w http.ResponseWriter, r *http.Request, id string) {
+	self := false
+	if n, err := s.reg.Node(id); err == nil {
+		self = n.Self
+	}
 	if err := s.reg.Deregister(id); err != nil {
 		s.writeRegistryError(w, err)
 		return
 	}
-	s.log.Info("node deregistered", "id", id)
+	if self {
+		s.log.Info("agent on this machine unlinked from the main node's own record (the name stays)", "id", id)
+	} else {
+		s.log.Info("node deregistered", "id", id)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -296,6 +327,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		if n.Warning != "" {
 			st.Warnings = append(st.Warnings, n.Warning)
+		}
+		if n.Self {
+			st.Self = &api.SelfStatus{Name: n.Name, IP: n.IP, Agent: n.Agent}
 		}
 	}
 	writeJSON(w, http.StatusOK, st)

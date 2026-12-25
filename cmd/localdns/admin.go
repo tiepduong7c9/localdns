@@ -104,6 +104,13 @@ func printServerStatus(ctx context.Context, w io.Writer, c *client.Client) error
 	fmt.Fprintf(tw, "nodes:\t%d (%d online)\n", st.Nodes, st.Online)
 	fmt.Fprintf(tw, "custom names:\t%d\n", st.Names)
 	fmt.Fprintf(tw, "fingerprint:\t%s\n", st.Fingerprint)
+	if self := st.Self; self != nil {
+		agent := "no agent on the main node"
+		if self.Agent {
+			agent = "the agent on the main node is linked to it"
+		}
+		fmt.Fprintf(tw, "own name:\t%s.%s → %s (%s)\n", self.Name, st.Suffix, self.IP, agent)
+	}
 	if d := st.Discovery; d != nil {
 		fmt.Fprintf(tw, "discovery:\tudp %s — %d queries: %d answered, %d malformed, %d ignored, %d rate-limited\n",
 			d.Listen, d.Received, d.Replied, d.Malformed, d.Ignored, d.Limited)
@@ -249,7 +256,10 @@ func cmdNodes(args []string, w io.Writer) error {
 		fmt.Fprintln(tw, "NAME\tIP\tSTATUS\tLAST SEEN\tHOSTNAME\tOS\tID")
 		for _, n := range nodes {
 			name := n.Name
-			if n.Self {
+			switch {
+			case n.Self && n.Agent:
+				name += " (main, agent)"
+			case n.Self:
 				name += " (main)"
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", name, n.IP, onlineStr(n.Online),

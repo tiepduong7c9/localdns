@@ -474,3 +474,188 @@ func TestSelfRenameAcrossRestart(t *testing.T) {
 		t.Errorf("old self name not free: %v", err)
 	}
 }
+
+// An agent on the main node's own machine is linked to the self record:
+// one record, the server's name and IP, no duplicate warning.
+func TestLocalAgentLinksToSelf(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	r, c := newTestRegistry(t, path)
+	self, err := r.EnsureSelf(SelfParams{Hostname: "localdns", RequestedName: "hub", IP: ip("192.168.1.220")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentID := id(7)
+	// The agent asks for another name and reports another IP: both ignored.
+	n, v, err := r.Register(RegisterParams{NodeID: agentID, Hostname: "localdns", RequestedName: "other",
+		IP: ip("10.0.0.5"), KeyHash: key("k1"), Local: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !n.Self || n.ID != agentID || n.Name != "hub" || n.IP != ip("192.168.1.220") || Warning(&n) != "" || !Linked(&n) {
+		t.Fatalf("linked node %+v (warning %q)", n, Warning(&n))
+	}
+	m := r.Map()
+	if len(m.Records) != 1 || m.Records[0].Node != agentID || m.Records[0].Name != "hub" || m.Version != v {
+		t.Fatalf("map after link: %+v", m)
+	}
+	if got, ok := r.Authenticate(key("k1")); !ok || got != agentID {
+		t.Fatalf("agent key: %q %v", got, ok)
+	}
+	if nodes := r.Nodes(); len(nodes) != 1 || !nodes[0].Agent || !nodes[0].Self {
+		t.Fatalf("nodes: %+v", nodes)
+	}
+	// The original self ID is gone (no ghost record).
+	if _, err := r.Node(self.ID); !errors.Is(err, ErrNotFound) {
+		t.Errorf("old self ID still present: %v", err)
+	}
+
+	// Heartbeats keep the server's IP; even a loopback IP is no error.
+	v = r.Map().Version
+	hb, _, err := r.Heartbeat(agentID, ip("127.0.0.1"), "localdns")
+	if err != nil || hb.IP != ip("192.168.1.220") || r.Map().Version != v {
+		t.Fatalf("heartbeat: %+v %v (version %d → %d)", hb, err, v, r.Map().Version)
+	}
+
+	// Re-registering (lost key) keeps the link and replaces the key.
+	if _, _, err := r.Register(RegisterParams{NodeID: agentID, Hostname: "localdns", IP: ip("192.168.1.220"), KeyHash: key("k2"), Local: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.Authenticate(key("k1")); ok {
+		t.Error("old key still works")
+	}
+	if err := r.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restart with a new self_name: same record, renamed, still linked.
+	r2, err := Open(Options{Path: path, Suffix: "lan", Now: c.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n2, err := r2.EnsureSelf(SelfParams{Hostname: "localdns", RequestedName: "gateway", IP: ip("192.168.1.220")})
+	if err != nil || n2.ID != agentID || n2.Name != "gateway" || !n2.Agent {
+		t.Fatalf("self after restart: %+v %v", n2, err)
+	}
+	if got, ok := r2.Authenticate(key("k2")); !ok || got != agentID {
+		t.Fatalf("key after restart: %q %v", got, ok)
+	}
+	if m := r2.Map(); len(m.Records) != 1 || m.Records[0].Name != "gateway" || m.Records[0].Node != agentID {
+		t.Fatalf("map after restart: %+v", m.Records)
+	}
+
+	// Uninstall (deregister) unlinks: the name stays, the key stops working.
+	v = r2.Map().Version
+	if err := r2.Deregister(agentID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r2.Authenticate(key("k2")); ok {
+		t.Error("key works after deregister")
+	}
+	nodes := r2.Nodes()
+	if len(nodes) != 1 || !nodes[0].Self || nodes[0].Agent || nodes[0].Name != "gateway" || r2.Map().Version != v {
+		t.Fatalf("after deregister: %+v (version %d → %d)", nodes, v, r2.Map().Version)
+	}
+	// ... and survives a restart unlinked.
+	r2.Flush()
+	r3, err := Open(Options{Path: path, Suffix: "lan", Now: c.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n3, err := r3.EnsureSelf(SelfParams{Hostname: "localdns", RequestedName: "gateway", IP: ip("192.168.1.220")}); err != nil || n3.Agent {
+		t.Fatalf("after restart: %+v %v", n3, err)
+	}
+	// The same agent installed again links again.
+	if n, _, err := r3.Register(RegisterParams{NodeID: agentID, IP: ip("192.168.1.220"), KeyHash: key("k3"), Local: true}); err != nil || !n.Self || n.Name != "gateway" {
+		t.Fatalf("relink: %+v %v", n, err)
+	}
+}
+
+// An agent that registered as a node of its own before (older version:
+// "hub-2") is merged into the self record when it registers again locally.
+func TestLocalAgentMergesOldRecord(t *testing.T) {
+	r, _ := newTestRegistry(t, "")
+	if _, err := r.EnsureSelf(SelfParams{Hostname: "localdns", RequestedName: "hub", IP: ip("192.168.1.220")}); err != nil {
+		t.Fatal(err)
+	}
+	agentID := id(5)
+	if _, _, err := r.Register(RegisterParams{NodeID: agentID, RequestedName: "hub", IP: ip("192.168.1.220"), KeyHash: key("old")}); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Nodes()) != 2 || len(r.warnings()) != 1 {
+		t.Fatalf("setup: want hub + hub-2 with a warning, got %+v", r.Nodes())
+	}
+	n, _, err := r.Register(RegisterParams{NodeID: agentID, RequestedName: "hub", IP: ip("192.168.1.220"), KeyHash: key("new"), Local: true})
+	if err != nil || n.Name != "hub" || !n.Self {
+		t.Fatalf("merge: %+v %v", n, err)
+	}
+	if nodes := r.Nodes(); len(nodes) != 1 || nodes[0].ID != agentID || len(r.warnings()) != 0 {
+		t.Fatalf("after merge: %+v", nodes)
+	}
+	if _, ok := r.Authenticate(key("old")); ok {
+		t.Error("old key of the merged record still works")
+	}
+}
+
+// A newer local agent (reinstalled with a new identity) takes the link
+// over; the old one's key stops working. Agents elsewhere cannot use the
+// self record's ID.
+func TestLocalAgentTakeoverAndRemote(t *testing.T) {
+	r, _ := newTestRegistry(t, "")
+	if _, err := r.EnsureSelf(SelfParams{Hostname: "localdns", RequestedName: "hub", IP: ip("192.168.1.220")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.Register(RegisterParams{NodeID: id(1), IP: ip("192.168.1.220"), KeyHash: key("a"), Local: true}); err != nil {
+		t.Fatal(err)
+	}
+	n, _, err := r.Register(RegisterParams{NodeID: id(2), IP: ip("192.168.1.220"), KeyHash: key("b"), Local: true})
+	if err != nil || n.ID != id(2) || !n.Self {
+		t.Fatalf("takeover: %+v %v", n, err)
+	}
+	if _, ok := r.Authenticate(key("a")); ok {
+		t.Error("previous agent's key still works")
+	}
+	if len(r.Nodes()) != 1 {
+		t.Fatalf("nodes: %+v", r.Nodes())
+	}
+	// Not local: the self record's ID is refused, a new ID is a normal node.
+	if _, _, err := r.Register(RegisterParams{NodeID: id(2), Hostname: "x", IP: ip("192.168.1.5"), KeyHash: key("c")}); !errors.Is(err, ErrConflict) {
+		t.Errorf("remote register with the self ID: %v", err)
+	}
+	if n, _, err := r.Register(RegisterParams{NodeID: id(3), Hostname: "laptop", IP: ip("192.168.1.11"), KeyHash: key("d")}); err != nil || n.Self {
+		t.Errorf("remote node: %+v %v", n, err)
+	}
+}
+
+// Without a self record (register_self = false) a local agent is a normal
+// node; turning register_self off later drops the link with the record.
+func TestLocalAgentWithoutSelf(t *testing.T) {
+	r, _ := newTestRegistry(t, "")
+	n, _, err := r.Register(RegisterParams{NodeID: id(1), Hostname: "localdns", IP: ip("192.168.1.220"), KeyHash: key("a"), Local: true})
+	if err != nil || n.Self || n.Name != "node-000000" {
+		t.Fatalf("local without self: %+v %v", n, err)
+	}
+	// Loopback IPs are still rejected for normal nodes.
+	if _, _, err := r.Register(RegisterParams{NodeID: id(2), IP: ip("127.0.0.1"), KeyHash: key("b"), Local: true}); !errors.Is(err, ErrInvalid) {
+		t.Errorf("loopback IP without self: %v", err)
+	}
+
+	r2, _ := newTestRegistry(t, "")
+	r2.EnsureSelf(SelfParams{RequestedName: "hub", IP: ip("192.168.1.220")})
+	r2.Register(RegisterParams{NodeID: id(1), IP: ip("192.168.1.220"), KeyHash: key("a"), Local: true})
+	if err := r2.RemoveSelf(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r2.Authenticate(key("a")); ok || len(r2.Nodes()) != 0 {
+		t.Errorf("after RemoveSelf: key ok=%v nodes %+v", ok, r2.Nodes())
+	}
+}
+
+func (r *Registry) warnings() []string {
+	var w []string
+	for _, n := range r.Nodes() {
+		if n.Warning != "" {
+			w = append(w, n.Warning)
+		}
+	}
+	return w
+}

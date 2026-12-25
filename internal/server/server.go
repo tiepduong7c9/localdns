@@ -53,6 +53,9 @@ type Server struct {
 	disc      *discovery.Responder // nil until ServeDiscovery runs
 	discAddr  string
 
+	// localAddrs lists this machine's addresses (isLocal); a seam for tests.
+	localAddrs func() ([]netutil.Iface, error)
+
 	done     chan struct{} // closed on shutdown; ends long-polls
 	doneOnce sync.Once
 }
@@ -77,6 +80,8 @@ func New(cfg Config, version string, log *slog.Logger) (*Server, error) {
 		started: time.Now(),
 		lim:     newLimiter(10, time.Minute, time.Now),
 		done:    make(chan struct{}),
+
+		localAddrs: netutil.Interfaces,
 	}
 	var err error
 	if s.cert, s.fp, err = certs.LoadOrCreate(cfg.DataDir); err != nil {

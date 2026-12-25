@@ -46,7 +46,7 @@ type Node struct {
 	IP        netip.Addr `json:"ip"`
 	OS        string     `json:"os,omitempty"`
 	Version   string     `json:"version,omitempty"`
-	KeyHash   []byte     `json:"key_hash,omitempty"`
+	KeyHash   []byte     `json:"key_hash,omitempty"` // a self node has one only while an agent is linked to it
 	Self      bool       `json:"self,omitempty"`
 	Created   time.Time  `json:"created"`
 	LastSeen  time.Time  `json:"last_seen"`
@@ -313,6 +313,12 @@ type RegisterParams struct {
 	IP            netip.Addr
 	OS, Version   string
 	KeyHash       [32]byte // hash of the newly issued node key
+
+	// Local means the request came from the main node's own machine (an
+	// agent next to the server). If the main node has a self record
+	// (register_self), the agent is linked to it instead of becoming a node
+	// of its own: see linkSelfLocked.
+	Local bool
 }
 
 // Register adds a node or re-registers an existing one with a new key.
@@ -321,6 +327,15 @@ type RegisterParams struct {
 func (r *Registry) Register(p RegisterParams) (Node, int64, error) {
 	if !validNodeID(p.NodeID) {
 		return Node{}, 0, fmt.Errorf("%w: node_id must be 32 lowercase hex characters", ErrInvalid)
+	}
+	if p.Local {
+		r.mu.Lock()
+		self := r.selfLocked()
+		if self != nil {
+			defer r.mu.Unlock()
+			return r.linkSelfLocked(self, p)
+		}
+		r.mu.Unlock()
 	}
 	if err := validNodeIP(p.IP); err != nil {
 		return Node{}, 0, err
@@ -375,6 +390,61 @@ func (r *Registry) Register(p RegisterParams) (Node, int64, error) {
 	return *n, r.st.Version, err
 }
 
+// selfLocked returns the main node's own record, if any. Caller holds r.mu.
+func (r *Registry) selfLocked() *Node {
+	for _, n := range r.st.Nodes {
+		if n.Self {
+			return n
+		}
+	}
+	return nil
+}
+
+// Linked reports whether n is the main node's own record with an agent
+// linked to it.
+func Linked(n *Node) bool { return n.Self && len(n.KeyHash) == 32 }
+
+// linkSelfLocked links an agent running on the main node's machine to the
+// main node's own record, so the machine has one name, not two ("hub" and
+// "hub-2"). The self record takes the agent's node ID (map records carry
+// node IDs, so the agent recognises its own record and follows renames)
+// and its node key. Name and IP stay under the server's control
+// (self_name, self_ip): the agent's requested name, hostname and reported
+// IP are ignored. A separate record the agent had before (registered by an
+// older version, e.g. as "hub-2") is merged away. If another agent was
+// linked before (reinstalled with a new identity), the newest one wins.
+// The link survives restarts (EnsureSelf keeps ID and key) and ends on
+// Deregister (the record stays) or when register_self is turned off.
+// Caller holds r.mu.
+func (r *Registry) linkSelfLocked(self *Node, p RegisterParams) (Node, int64, error) {
+	now := r.opts.Now()
+	mapChanged := false
+	if len(self.KeyHash) == 32 {
+		delete(r.byKey, [32]byte(self.KeyHash))
+	}
+	if self.ID != p.NodeID {
+		if old := r.st.Nodes[p.NodeID]; old != nil {
+			r.deleteNode(old)
+		}
+		delete(r.st.Nodes, self.ID)
+		delete(r.online, self.ID)
+		self.ID = p.NodeID
+		r.st.Nodes[self.ID] = self
+		mapChanged = true // the record's node ID changed
+	}
+	self.KeyHash = p.KeyHash[:]
+	self.LastSeen = now
+	r.byKey[p.KeyHash] = self.ID
+	r.online[self.ID] = true
+	var err error
+	if mapChanged {
+		err = r.bump()
+	} else {
+		err = r.save()
+	}
+	return *self, r.st.Version, err
+}
+
 // Authenticate returns the ID of the node holding the key with this hash.
 func (r *Registry) Authenticate(keyHash [32]byte) (string, bool) {
 	r.mu.Lock()
@@ -386,11 +456,10 @@ func (r *Registry) Authenticate(keyHash [32]byte) (string, bool) {
 // Heartbeat records that a node is alive. A changed IP or an offline →
 // online transition bumps the map version; otherwise the new last-seen time
 // is saved lazily (Flush).
+//
+// For the main node's own record (an agent linked to it) the reported IP is
+// ignored: self_ip / the server's detection decide.
 func (r *Registry) Heartbeat(id string, ip netip.Addr, hostname string) (Node, int64, error) {
-	if err := validNodeIP(ip); err != nil {
-		return Node{}, 0, err
-	}
-	ip = ip.Unmap()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := r.st.Nodes[id]
@@ -398,6 +467,15 @@ func (r *Registry) Heartbeat(id string, ip netip.Addr, hostname string) (Node, i
 		return Node{}, 0, ErrNotFound
 	}
 	now := r.opts.Now()
+	if n.Self {
+		n.LastSeen = now
+		r.dirty = true
+		return *n, r.st.Version, nil
+	}
+	if err := validNodeIP(ip); err != nil {
+		return Node{}, 0, err
+	}
+	ip = ip.Unmap()
 	mapChanged := n.IP != ip || !r.online[id]
 	n.IP = ip
 	if hostname != "" && hostname != n.Hostname {
@@ -415,13 +493,22 @@ func (r *Registry) Heartbeat(id string, ip netip.Addr, hostname string) (Node, i
 	return *n, r.st.Version, err
 }
 
-// Deregister removes the node itself (DELETE /v1/nodes/self).
+// Deregister removes the node itself (DELETE /v1/nodes/self). For the main
+// node's own record it only unlinks the agent (its key stops working): the
+// main node keeps its name.
 func (r *Registry) Deregister(id string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := r.st.Nodes[id]
 	if n == nil {
 		return ErrNotFound
+	}
+	if n.Self {
+		if len(n.KeyHash) == 32 {
+			delete(r.byKey, [32]byte(n.KeyHash))
+		}
+		n.KeyHash = nil
+		return r.save()
 	}
 	r.deleteNode(n)
 	return r.bump()
@@ -489,7 +576,7 @@ func (r *Registry) Sweep() error {
 
 func (r *Registry) nodeInfo(n *Node) api.NodeInfo {
 	return api.NodeInfo{ID: n.ID, Name: n.Name, Preferred: n.Preferred, Hostname: n.Hostname,
-		IP: n.IP, OS: n.OS, Version: n.Version, Self: n.Self, Online: r.online[n.ID],
+		IP: n.IP, OS: n.OS, Version: n.Version, Self: n.Self, Agent: Linked(n), Online: r.online[n.ID],
 		Created: n.Created, LastSeen: n.LastSeen, Warning: Warning(n)}
 }
 
@@ -662,7 +749,8 @@ type SelfParams struct {
 }
 
 // EnsureSelf creates or updates the main node's own record. The self node
-// never expires and is always online; it has no node key.
+// never expires and is always online; it has a node key only while an agent
+// on the same machine is linked to it (linkSelfLocked), and that link is kept.
 func (r *Registry) EnsureSelf(p SelfParams) (api.NodeInfo, error) {
 	if err := validNodeIP(p.IP); err != nil {
 		return api.NodeInfo{}, err
@@ -670,12 +758,7 @@ func (r *Registry) EnsureSelf(p SelfParams) (api.NodeInfo, error) {
 	p.IP = p.IP.Unmap()
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var n *Node
-	for _, x := range r.st.Nodes {
-		if x.Self {
-			n = x
-		}
-	}
+	n := r.selfLocked() // keeps the ID and key of a linked agent
 	preferred := names.NormalizeHostname(p.Hostname)
 	if p.RequestedName != "" {
 		var err error

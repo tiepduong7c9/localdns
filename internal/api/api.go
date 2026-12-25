@@ -55,6 +55,11 @@ type RegisterResponse struct {
 	HeartbeatS int    `json:"heartbeat_s"`
 	MapVersion int64  `json:"map_version"`
 	Epoch      string `json:"epoch"`
+	// MainNode: the agent runs on the main node's machine and was linked to
+	// the main node's own record (name and IP are the server's self_name /
+	// self_ip). IP is the address registered for the node.
+	MainNode bool       `json:"main_node,omitempty"`
+	IP       netip.Addr `json:"ip,omitzero"`
 }
 
 // HeartbeatRequest is the body of POST /v1/heartbeat (node key).
@@ -65,10 +70,12 @@ type HeartbeatRequest struct {
 
 // HeartbeatResponse answers POST /v1/heartbeat.
 type HeartbeatResponse struct {
-	Name       string `json:"name"`
-	Warning    string `json:"warning,omitempty"`
-	MapVersion int64  `json:"map_version"`
-	Epoch      string `json:"epoch"`
+	Name       string     `json:"name"`
+	Warning    string     `json:"warning,omitempty"`
+	MapVersion int64      `json:"map_version"`
+	Epoch      string     `json:"epoch"`
+	MainNode   bool       `json:"main_node,omitempty"` // see RegisterResponse
+	IP         netip.Addr `json:"ip,omitzero"`
 }
 
 // Map is the full name map, returned by GET /v1/map.
@@ -105,7 +112,8 @@ type NodeInfo struct {
 	IP        netip.Addr `json:"ip"`
 	OS        string     `json:"os,omitempty"`
 	Version   string     `json:"version,omitempty"`
-	Self      bool       `json:"self,omitempty"` // the main node itself (register_self)
+	Self      bool       `json:"self,omitempty"`  // the main node itself (register_self)
+	Agent     bool       `json:"agent,omitempty"` // self node: an agent on the main node's machine is linked to it
 	Online    bool       `json:"online"`
 	Created   time.Time  `json:"created"`
 	LastSeen  time.Time  `json:"last_seen"`
@@ -159,6 +167,15 @@ type Status struct {
 	Warnings    []string  `json:"warnings,omitempty"`
 	// Discovery is the UDP discovery responder; nil if disabled (M5).
 	Discovery *DiscoveryStatus `json:"discovery,omitempty"`
+	// Self is the main node's own record; nil without register_self.
+	Self *SelfStatus `json:"self,omitempty"`
+}
+
+// SelfStatus describes the main node's own record (register_self).
+type SelfStatus struct {
+	Name  string     `json:"name"`
+	IP    netip.Addr `json:"ip"`
+	Agent bool       `json:"agent"` // an agent on this machine is linked to it
 }
 
 // DiscoveryStatus is the discovery responder's address and counters.
