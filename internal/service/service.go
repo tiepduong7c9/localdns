@@ -112,13 +112,15 @@ func xmlEscape(s string) string {
 
 // Unit is the systemd unit. A clean `systemctl stop` (SIGTERM) lets the
 // agent remove its DNS changes; Restart=on-failure restarts it after a crash.
+// On a main node the agent starts after the server (ordering only; the
+// agent works without it and retries).
 func Unit(binary, config string) string {
 	return `# managed by localdns: removed by "localdns uninstall"
 [Unit]
 Description=localdns agent (stable names for LAN machines)
 Documentation=https://github.com/tiepduong7c9/localdns
 Wants=network-online.target
-After=network-online.target systemd-resolved.service
+After=network-online.target systemd-resolved.service localdns-server.service
 
 [Service]
 Type=simple

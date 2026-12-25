@@ -95,7 +95,7 @@ func TestPlistAndUnitContent(t *testing.T) {
 	u := Unit(BinaryPath, confPath)
 	for _, want := range []string{
 		"ExecStart=/usr/local/bin/localdns agent -config /etc/localdns/agent.conf\n",
-		"Restart=on-failure\n", "WantedBy=multi-user.target\n", "After=network-online.target systemd-resolved.service\n",
+		"Restart=on-failure\n", "WantedBy=multi-user.target\n", "After=network-online.target systemd-resolved.service localdns-server.service\n",
 		"# managed by localdns",
 	} {
 		if !strings.Contains(u, want) {
