@@ -21,8 +21,12 @@ name map in sync and cached on disk, `localdns status`), the agent's DNS
 responder on loopback (`localdns resolve`), the OS integration with
 `localdns install` / `uninstall` (M4: macOS and Linux) and main-node discovery
 by UDP broadcast, so no `server` address is needed (M5, `localdns discover`).
+The main node can also run an agent itself (below), so services there, such
+as an HTTPS reverse proxy, resolve `.lan` names too.
 See [docs/DESIGN.md](docs/DESIGN.md); real-machine tests are in
 [docs/TESTING-M4.md](docs/TESTING-M4.md) and [docs/TESTING-M5.md](docs/TESTING-M5.md).
+HTTPS for LAN services with Caddy and a wildcard certificate:
+[docs/HTTPS-CADDY.md](docs/HTTPS-CADDY.md).
 
 ## How it works
 
@@ -77,7 +81,10 @@ All OS-integration tests run against a temp directory and a fake command
 runner; nothing touches the machine's DNS. `scripts/e2e-linux-hosts.sh` runs a
 real agent in hosts mode inside a throwaway Docker container (see its header).
 `sh scripts/e2e-docker-discovery.sh` tests discovery with real broadcasts
-between containers on a throwaway Docker network.
+between containers on a throwaway Docker network. `sh scripts/e2e-main-node.sh`
+boots systemd and systemd-resolved in a throwaway container and runs the main
+node and an agent side by side (install, `getent`, Caddy with `.lan`
+upstreams, uninstall).
 
 GitHub Actions (`.github/workflows`) runs gofmt, `go vet` and
 `go test -race` on Linux and macOS for every push and pull request, and
@@ -103,7 +110,9 @@ Without `--server` the agent finds the main node by broadcast (below); add
 undoes every change; `uninstall --purge` also deletes the config and the node
 identity.
 
-`install` writes `/etc/localdns/agent.conf` (0600), copies the binary to
+`install` writes `/etc/localdns/agent.conf` (0600), keeps the agent's state
+in `/var/lib/localdns-agent` (Linux; agents installed by v0.1 keep
+`/var/lib/localdns`) or `/Library/Application Support/localdns` (macOS), copies the binary to
 `/usr/local/bin/localdns`, installs a launchd daemon
 (`/Library/LaunchDaemons/localdns.agent.plist`, log `/var/log/localdns.log`) or a
 systemd unit (`localdns-agent.service`) and starts it. Run without root, it and
@@ -136,6 +145,28 @@ shows a `warn search order` line in this case. Workarounds: use `name.lan`, add
 DNS), or avoid identical machine names. (`search_first = true`, the default,
 still puts `lan` before other non-primary search domains.)
 
+### On the main node itself
+
+The main node's machine can run an agent too, so programs there (a reverse
+proxy such as Caddy, `ssh`, scripts) resolve `.lan` names. Install it with
+the server's loopback address, as root on the main node:
+
+```
+localdns install --server 127.0.0.1:7053 --join-token "$(localdns server token)"
+localdns status
+```
+
+No `--ip` is needed: with the server on loopback the agent registers the
+machine's LAN address. It does not get a second name either: the server sees
+the connection come from its own machine and links the agent to the main
+node's own record (`self_name` / `self_ip` in `server.conf`), so there is one
+name, no `-2` duplicate and no warning. `status` then shows the agent
+(`name: … (the main node's own record …)`) and the main node (`own name: …
+(the agent on the main node is linked to it)`); `nodes ls` marks the record
+`(main, agent)`. `localdns uninstall` only unlinks it: the main node keeps
+its name and its data dir is not touched. Details and the Proxmox steps:
+[docs/DEPLOY-PROXMOX.md](docs/DEPLOY-PROXMOX.md) step 9.
+
 ## Finding the main node (discovery)
 
 With `server` empty in `agent.conf`, the agent sends a small UDP query to port
@@ -159,6 +190,17 @@ The main node answers only queries padded to at least the size of its answer
 ignores anything malformed. It listens on `0.0.0.0:7054`; set
 `discovery = ""` in `server.conf` to turn it off, or `advertise = "IP[:port]"`
 to hand out a fixed address.
+
+**Firewalls on the agent's machine (Fedora, RHEL).** The main node answers a
+broadcast with a unicast reply, which matches no outgoing connection, so a
+stateful firewall such as firewalld drops it and discovery finds nothing
+(while `localdns discover --target <main-node-IP>` works). Either install
+that agent with `--server <main-node-IP>`, or allow the replies once:
+
+```
+sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source-port port="7054" protocol="udp" accept'
+sudo firewall-cmd --reload
+```
 
 To see what answers on a LAN (changes nothing; run with sudo so it can read the
 join token from `agent.conf`, or pass `--join-token`):
@@ -185,9 +227,10 @@ per answer with `MATCH` (fingerprint equals the join token's) and `TLS`
 The last command prints the join token for agents (keep it secret).
 
 Then run an agent against it, unprivileged, with its own state dir (an
-unprivileged agent never changes system DNS; it says so in its log and status). On the
-same machine as the server the detected IP would be loopback (rejected), so
-pin a LAN-style IP with `-ip`. The DNS responder listens on `127.0.0.1:5335`
+unprivileged agent never changes system DNS; it says so in its log and status).
+It runs on the server's machine, so it is linked to the main node's own
+record (the machine's name and LAN address, `register_self`). The DNS
+responder listens on `127.0.0.1:5335`
 on macOS and `127.0.0.153:53` on Linux (port 53 needs root, so pass e.g.
 `-listen 127.0.0.153:5335` when trying it unprivileged):
 
@@ -197,7 +240,7 @@ server     = "127.0.0.1:7053"
 join_token = "$(./localdns server token --data-dir ./data)"
 EOF
 chmod 600 agent.conf
-./localdns agent -config agent.conf -state-dir ./agent-state -ip 192.168.1.11 &
+./localdns agent -config agent.conf -state-dir ./agent-state &
 ./localdns status --state-dir ./agent-state --data-dir ./data
 ./localdns resolve plex --state-dir ./agent-state
 dig @127.0.0.1 -p 5335 plex.lan
@@ -215,7 +258,8 @@ else. `dig` and `nslookup` bypass macOS's resolver routing, so they always need
 
 On a real agent machine, put `join_token` (and optionally `server` and `name`)
 in `/etc/localdns/agent.conf`; the agent keeps its identity in `agent.json` (0600),
-the last map in `map.json` and its live status in `status.json` in its state dir.
+the last map in `map.json` and its live status in `status.json` in its state dir
+(`/var/lib/localdns-agent` on Linux, separate from the server's data dir).
 
 The data dir holds `state.json`, `tls.crt`/`tls.key`, `join.token` and
 `admin.token`. Admin commands read `admin.token` from it; from another machine

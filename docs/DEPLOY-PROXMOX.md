@@ -182,7 +182,8 @@ localdns server token --data-dir /var/lib/localdns
 
 Both commands read the tokens from the data dir; as root that works directly.
 Then install the agent on each machine (README, "Install the agent"); without
-`--server` it finds the container by broadcast. From the Mac:
+`--server` it finds the container by broadcast (for the container itself see
+step 9). From the Mac:
 
 ```sh
 ./localdns discover --join-token "$TOKEN"
@@ -204,6 +205,60 @@ Keep the backup private: it contains the TLS private key and the admin
 token. Restoring the same data dir (owned by `localdns`, mode `0700`) keeps
 the certificate, so agents and their join token keep working. A new data dir
 means a new certificate: every agent then needs the new join token.
+
+## 9. Optional: an agent on the main node
+
+Services in the container itself (for example a Caddy reverse proxy, see
+[HTTPS-CADDY.md](HTTPS-CADDY.md)) can only resolve `.lan` names if an agent
+runs there too. Install it next to the server, in the **container**:
+
+```sh
+TOKEN=$(localdns server token --data-dir /var/lib/localdns)
+localdns install --server 127.0.0.1:7053 --join-token "$TOKEN"
+localdns status
+getent hosts fedora-laptop.lan
+```
+
+Without `--server` it also works (it finds the server on its own LAN
+address by broadcast), but on the main node the fixed loopback address is
+simpler. No `--ip` is needed either: with the server on loopback the agent
+registers the container's LAN address.
+
+The agent does not get a second name. The server sees that it connects from
+the container's own address and links it to the main node's own record
+(`self_name`, here `main-node.lan`, with `self_ip`): one record, no `-2`
+duplicate, no warning. `localdns status` shows both halves:
+
+```text
+name:       main-node.lan → 192.168.1.220 (the main node's own record: name and IP from server.conf)
+...
+own name:   main-node.lan → 192.168.1.220 (the agent on the main node is linked to it)
+```
+
+and `localdns nodes ls` marks the record `(main, agent)`. Renaming the main
+node (`self_name`) renames that one record and the agent follows.
+`localdns uninstall` (also with `--purge`) only unlinks the agent: the main
+node keeps its name, and the server's files are never touched.
+
+The agent keeps its state in `/var/lib/localdns-agent`, separate from the
+server's `/var/lib/localdns` (which stays owned by `localdns`, `0700`). It
+runs as root because it changes the container's resolver; in an
+unprivileged container that root is mapped to an unprivileged host user, and
+binding `127.0.0.153:53` works there.
+
+Which resolver integration it uses is shown on the `os:` line of
+`localdns status`:
+
+- `systemd-resolved`: `/etc/resolv.conf` points at the resolved stub
+  (`127.0.0.53`; Ubuntu templates). The agent adds a resolved drop-in, so
+  glibc programs, `getent` and Go programs such as Caddy (they read
+  `/etc/resolv.conf` and ask the stub) all resolve `name.lan` and bare
+  names.
+- `hosts`: no resolved stub (systemd-resolved not installed, or
+  `/etc/resolv.conf` is a plain file naming the router, as Proxmox can write
+  it). The agent then keeps a block in `/etc/hosts` in sync, which Caddy,
+  `getent` and `ssh` read just as well. `ls -l /etc/resolv.conf` shows which
+  case you have.
 
 ## Moving from the NAS container
 
@@ -233,5 +288,15 @@ that line changed.
 - Agents find nothing, but `curl -k https://192.168.1.220:7053/v1/health`
   works from the Mac: check the Proxmox firewall (step 3), and that the Mac
   and the container are on the same subnet (broadcasts do not cross routers).
+- One machine finds nothing while `localdns discover --target 192.168.1.220`
+  works there: its own firewall drops the answer. A reply to a broadcast
+  matches no outgoing connection, so firewalld (Fedora, RHEL) drops it.
+  Install that agent with `--server 192.168.1.220`, or allow the replies on
+  that machine:
+
+  ```sh
+  sudo firewall-cmd --permanent --add-rich-rule='rule family="ipv4" source-port port="7054" protocol="udp" accept'
+  sudo firewall-cmd --reload
+  ```
 - `localdns status` says `admin token: … permission denied`: run it as root
   in the container (or as `localdns`: `runuser -u localdns -- localdns status --data-dir /var/lib/localdns`).

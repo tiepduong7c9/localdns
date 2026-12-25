@@ -7,7 +7,9 @@ loopback DNS responder, `localdns resolve`), M4 (OS integration, `install` /
 `uninstall`; §9.7) and M5 (main-node discovery by UDP broadcast, remembered
 address, rediscovery, `localdns discover`; §7.1) are implemented. M4 macOS
 verified on the user's Mac 2026-12-24 (docs/TESTING-M4.md); the M5 real-LAN
-test (Synology + Mac) is in docs/TESTING-M5.md.
+test (Synology + Mac) is in docs/TESTING-M5.md. After v0.1.0: an agent on the
+main node's own machine is supported (linked to the self record, own state
+dir; §17).
 
 localdns gives every machine on a home/office LAN a stable name that resolves
 through DNS, like Tailscale MagicDNS but with no cloud and no tunnel:
@@ -69,7 +71,9 @@ One binary, `localdns`, with sub-commands for each role.
 
 - **Server** (`localdns server`): owns the registry, API, discovery responder.
   Optionally registers itself as a node (`register_self = true`) so the main node gets
-  a name without running a separate agent.
+  a name without running a separate agent. An agent may still run next to it
+  (so programs on the main node resolve names); it is then linked to that
+  self record instead of becoming a second node (§17).
 - **Agent** (`localdns agent`): long-running daemon (launchd on macOS, systemd on
   Linux). Needs root because it edits resolver config (installer asks; see §9).
 - **CLI** (`localdns names …`, `localdns status`, …): short-lived commands that talk
@@ -263,9 +267,9 @@ always serves its own name. `localdns status` shows `main node: … unreachable 
   and follows an IP change instantly. If the map gives the own name to another
   node, the map wins.
 - **IP watch**: every 5 s `DialIPSource` (UDP "connect" to the server, read
-  `LocalAddr`, IPv4 only). Config `ip = "…"` pins the address instead (needed when
-  the server runs on the same machine, since loopback IPs are rejected). The IP
-  source is a function, injected in tests.
+  `LocalAddr`, IPv4 only). If that is loopback (server on the same machine,
+  `server = 127.0.0.1`), the machine's LAN address is used instead (§17).
+  Config `ip = "…"` pins the address. The IP source is a function, injected in tests.
 - **Heartbeat interval**: the server's `heartbeat_s` (30 s); config `heartbeat`
   may only shorten it (a longer value would make the node flap offline).
 - **Re-registration**: `401 unknown_node` on heartbeat or map → the key is dropped
@@ -657,7 +661,8 @@ A managed block in the hosts file, rewritten on every map change:
   `/etc/resolver/lan` makes Apply fail with an explanation), `hosts` (the block),
   `scutil` (dynamic-store key). Each carries a hook run once per batch after it
   changes: `flush-mdns` (`dscacheutil -flushcache; killall -HUP mDNSResponder`) or
-  `reload-resolved` (`systemctl reload-or-restart systemd-resolved`).
+  `reload-resolved` (`systemctl reload-or-restart systemd-resolved`; when
+  removing changes — stop, cleanup — with `--no-block`, §17).
 - **applied.json** (`<statedir>`, 0644): `{format, backend, updated, changes:[{kind,
   path|key, hook}]}`. A change is recorded *before* it is made (write-ahead; if the
   record cannot be written, nothing is changed) and dropped after it is undone;
@@ -779,16 +784,17 @@ suffix        = "lan"
 data_dir      = "/var/lib/localdns"   # env LOCALDNS_DATA_DIR overrides the default (Docker: /data)
 register_self = true
 self_name     = ""          # default = hostname
-self_ip       = ""          # default = advertise IP, else first private IPv4 (skips docker*/br-*/veth*/tun* …)
+self_ip       = ""          # default = advertise IP, else the LAN address (default-route source, else first private IPv4; skips docker*/br-*/veth*/tun* …)
 node_expiry   = "720h"
 heartbeat     = "30s"       # interval told to agents; offline after 3×
 ```
 Unknown keys are an error (catches typos). Precedence: defaults < file < command-line flags.
 
-State: Linux `/var/lib/localdns/`, macOS `/Library/Application Support/localdns/`
+Agent state: Linux `/var/lib/localdns-agent/` (since §17; agents installed
+before keep `/var/lib/localdns/`), macOS `/Library/Application Support/localdns/`
 (dir 0755; `agent.json` node id+key 0600, `map.json` 0644, `status.json` 0644,
-`applied.json` 0644, `install.json` 0644). These are the same paths as the server's default data
-dir; the file names do not overlap. Server data dir:
+`applied.json` 0644, `install.json` 0644). The legacy Linux path and the macOS
+path are also the server's default data dir; the file names do not overlap. Server data dir:
 `state.json` (0600), `tls.key` (0600), `tls.crt`, `join.token` (0600), `admin.token` (0600), optional `server.conf`.
 
 ## 11. CLI
@@ -900,8 +906,9 @@ the linux/amd64 binary from a release archive to `/volume1/localdns/`, and add a
 boot-up task (user root) running `localdns server -data-dir /volume1/localdns/data`.
 
 Both: give the NAS a static IP / DHCP reservation; if the DSM firewall is on,
-allow 7053/tcp and 7054/udp from the LAN. The NAS does **not** run an agent and
-does not serve :53.
+allow 7053/tcp and 7054/udp from the LAN. The NAS does not serve :53. (A
+main node that runs natively, e.g. in a Proxmox LXC, may run an agent next to
+the server, §17; the Docker image runs only the server.)
 
 Discovery (M5) needs the container on the host network: the responder binds
 `0.0.0.0:7054` inside the container, which with `network_mode: host` is the
@@ -944,6 +951,7 @@ Never touches this Mac's live DNS/network config; no sudo in tests.
 | **M3** ✅ | DNS responder on loopback; `localdns resolve`; DNS status in `status` (hosts-file writer moved to M4 with the rest of the OS integration) | DNS unit + fuzz + loopback integration tests pass |
 | **M4** ✅ | OS integration macOS (resolver file + scutil) and Linux (resolved drop-in, hosts); hosts-file mode writer (table tests, temp root); install/uninstall; launchd/systemd units. resolv.conf mode deferred | Unit/loopback tests + Linux hosts-mode container e2e pass; macOS verified by the user 2026-12-24 (bare names behind a primary-resolver VPN: documented limitation, §9.1) |
 | **M5** ✅ | Discovery (broadcast), remembered server, rediscovery, `localdns discover` (§7.1) | Unit/fuzz/loopback tests + Docker bridge broadcast e2e pass; Synology + Mac test (docs/TESTING-M5.md) pending |
+| Main-node agent ✅ | Agent on the main node's machine: link to the self record, loopback-safe IP detection, own Linux state dir, status, resolved stop fix (§17) | Unit/loopback tests + systemd/resolved container e2e (`scripts/e2e-main-node.sh`) pass; LXC test by the user pending |
 | Later | Windows (NRPT + service), AAAA/IPv6, web UI, encryption/tunnel phase, packaging (Homebrew tap, .deb, Synology SPK) | — |
 
 ## 15. Dependencies
@@ -1042,3 +1050,134 @@ Implementation choices made in M5:
   "serving the on-disk cache"): after a restart or a server switch with a
   current cache the server never sends a `200`, and status used to say
   "never synced" indefinitely.
+
+## 17. Agent on the main node (after v0.1.0)
+
+Goal: the main node's machine runs an agent too, so programs there resolve
+names — typically a reverse proxy (Caddy) terminating HTTPS for LAN services
+with `reverse_proxy fedora-laptop.lan:80` instead of an IP
+(docs/HTTPS-CADDY.md). Before this, such an agent registered a second record
+(`hub-2` with a duplicate warning, or `node-xxxxxx` for the reserved hostname
+`localdns`), detected `127.0.0.1` as its IP with `server = 127.0.0.1` (rejected
+by the server), and shared `/var/lib/localdns` with the server.
+
+**Link to the self record (server side).** `POST /v1/register` from the main
+node's own machine — the TCP peer address is loopback or one of the machine's
+interface addresses (`netutil.IsLocal`) — is linked to the self record if one
+exists (`register_self`):
+
+- The self record takes the agent's node ID and node key (`KeyHash`). Map
+  records carry node IDs, so the agent recognises the record as its own and
+  follows renames through the map like any node. The old random self ID
+  disappears; a separate record the agent had before (an earlier version's
+  `hub-2`) is deleted (merged).
+- Name and IP stay under the server's control: `self_name`, `self_ip` (or
+  advertise / detection). The agent's requested name, hostname and reported
+  IP are ignored, heartbeats only refresh last-seen (a loopback IP is no
+  error there). No warning, one record, `(main, agent)` in `nodes ls`.
+- The link is persistent: `EnsureSelf` on restart keeps the ID and key, and a
+  `self_name` change renames the one record in place (the agent follows).
+- `DELETE /v1/nodes/self` (uninstall) **unlinks** only: the key is dropped,
+  the record and name stay. `register_self = false` deletes the self record
+  and with it the link; the agent then gets `401 unknown_node`, registers
+  again and becomes a normal node.
+- A second local registration with another node ID (agent reinstalled after
+  its `agent.json` was lost) takes the link over; the previous key stops
+  working. Two agents on one machine would take turns — not supported.
+- A non-local registration with the self record's node ID stays a conflict
+  (409), as before.
+- Security: the source-address test cannot be passed from another machine (a
+  TCP handshake with a spoofed local source address does not complete, and
+  Linux drops packets from outside carrying a local source address), the
+  join token is required anyway, and linking grants nothing beyond
+  heartbeats that are ignored and an unlink that keeps the name.
+- Responses: `RegisterResponse` and `HeartbeatResponse` gain `main_node`
+  (linked) and `ip` (the registered IP); `NodeInfo.agent` and
+  `Status.self {name, ip, agent}` (admin). Older agents ignore the new
+  fields; an older server never links.
+- Alternatives rejected: the agent adopting the self record's ID (the agent's
+  identity would depend on server state and break when `register_self`
+  changes); a config flag on the agent (`main_node = true`; one more thing to
+  get wrong, and the server can tell by itself); excluding the main node's
+  hostname from the agent (still two records for one machine).
+
+**IP detection (agent).** `DialIPSource` returns the machine's LAN address
+when the UDP trick yields loopback: the default route's source address
+(UDP "connect" to TEST-NET-1 `192.0.2.1`, no packet sent) if it is a private
+address on a LAN interface, else the first private IPv4 on an up interface
+that is not loopback, link-local, a container bridge, VPN or tunnel, else the
+first other IPv4 there (`netutil.LANIP`, shared with `register_self`'s
+detection). Only if nothing is found is the loopback address kept (then the
+existing warning says to set `ip`). `ip = …` still overrides everything. For
+a linked agent the address that counts is the server's: the own record and
+`status` use the `ip` from the register/heartbeat responses (kept in
+`agent.json` as `main_ip`, so it is right offline too).
+
+**State dir (Linux).** The agent's default state dir is now
+`/var/lib/localdns-agent`. Sharing `/var/lib/localdns` with a server on the
+same machine had real problems: the dir is owned by the server's user with
+mode 0700 (so `status.json` was unreadable for normal users), it is the only
+path the hardened server unit may write, a data-dir backup or restore would
+carry the agent's identity, and `uninstall --purge` deleted every
+`.*.tmp-*` file there — including a temp file of a `state.json` write in
+progress, which would make the server's atomic rename fail. Migration:
+`DefaultStateDir` keeps `/var/lib/localdns` when an agent identity
+(`agent.json`) or installation (`install.json`) is there and none in the new
+dir, so existing agents keep their node ID; `install` writes `state_dir` to
+`agent.conf` whenever it differs from the preferred default, so a re-install
+pins the legacy dir. Files are not moved (no window in which `applied.json`
+or the identity could be lost). `--purge` now removes only temp files of the
+agent's own state files. macOS is unchanged (`/Library/Application
+Support/localdns`): a main node on macOS is not a supported deployment.
+
+**Status.** On the main node `localdns status` (as root) shows the agent
+section (`name: hub.lan → 192.168.1.220 (the main node's own record: name and
+IP from server.conf)`) and the main node section with `own name: hub.lan →
+192.168.1.220 (the agent on the main node is linked to it)`, or `(no agent on
+the main node)`. A normal user sees the agent section (its state dir is
+0755), not the server's (admin token in the 0700 data dir).
+
+**systemd ordering and the resolved reload.** The agent unit is now also
+`After=localdns-server.service` (ordering only, so at boot the agent finds
+the server running). The container e2e found a bug that hits every
+systemd-resolved agent, not only main nodes: on `systemctl stop` the agent
+removes its drop-in and ran `systemctl reload-or-restart systemd-resolved`
+synchronously; because the agent unit is `After=systemd-resolved`, systemd
+holds the resolved restart until the agent's own stop job has finished — a
+deadlock until the agent's 15 s timeout killed `systemctl`, then an error in
+the log. Removing changes (stop, `--cleanup`, uninstall) now queues the
+reload with `--no-block`; applying still waits, because the checks that
+follow need the reloaded configuration.
+
+**Install on the main node.** `localdns install --server 127.0.0.1:7053
+--join-token …` (health check over loopback) and discovery both work: the
+agent's broadcast is looped back to the server on the same machine, which
+answers with its LAN address, and a connection to the machine's own LAN
+address also counts as local. In an unprivileged LXC the agent runs as the
+container's root, which may bind `127.0.0.153:53`. With systemd-resolved the
+drop-in reaches glibc (`getent`) and Go programs such as Caddy (pure-Go
+resolver via `/etc/resolv.conf` → `127.0.0.53` stub → resolved → our
+responder); without the stub the agent uses hosts mode, which both read as
+well.
+
+**Tests.** Registry: link (name/IP from the server, no warning, one record,
+key), heartbeat ignoring the IP, re-registration, restart with a new
+`self_name` keeping the link, deregister unlinks and survives a restart,
+relink, merge of an old `hub-2` record, takeover, remote conflict, no self
+record, `RemoveSelf`. Server: link over the API on loopback, locality by
+source address (own LAN address yes, other LAN address no), admin status.
+Agent: linked status, own record with the server's IP, rename across a
+server restart, offline restart, deregister keeps the name; loopback IP
+fallback; state-dir selection and pinning. CLI: `status` on a main node with
+an agent (both sections, resolve). netutil: interface selection table,
+`IsLocal`. `scripts/e2e-main-node.sh`: Debian with systemd and
+systemd-resolved in a privileged container (Docker's `/etc/resolv.conf` mount
+replaced by the stub symlink, as on Ubuntu), the repo's hardened server unit,
+`install --server 127.0.0.1:7053` (linked, one node, own state dir, server
+dir untouched), `getent` / `resolvectl` for FQDN and bare names, Caddy
+(official static binary) with `reverse_proxy fedora-laptop.lan:8081` and a
+bare upstream name, an IP change reaching getent, a `self_name` rename, a
+clean stop under 8 s with the drop-in removed, `uninstall --purge` keeping
+the server's files and name, and a re-install by discovery. Not covered: a
+real unprivileged LXC (user namespaces, Proxmox's own `/etc/resolv.conf`
+handling) — that is the user's test.
