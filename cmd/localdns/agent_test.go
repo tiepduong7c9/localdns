@@ -35,6 +35,9 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// The agent runs next to the main node (both on loopback here), so it is
+// linked to the main node's own record "nas" (self_ip 192.168.1.10): one
+// name, the server's IP, and status shows both sections.
 func TestCLIAgentStatus(t *testing.T) {
 	addr, dataDir := startServer(t)
 	join, err := server.ReadTokenFile(filepath.Join(dataDir, server.JoinTokenFile), "ldj1")
@@ -72,8 +75,9 @@ func TestCLIAgentStatus(t *testing.T) {
 
 	// Agent + main node (admin token found in the data dir).
 	out, errOut, code := runCLI(t, "status", "--state-dir", stateDir, "--server", addr, "--data-dir", dataDir)
-	for _, want := range []string{"agent:", "running (pid", "main node:", "connected", "alpha.lan → 192.168.1.11",
-		"records", "nodes:", "2 (2 online)"} {
+	for _, want := range []string{"agent:", "running (pid", "main node:", "connected",
+		"nas.lan → 192.168.1.10 (the main node's own record", "records", "nodes:", "1 (1 online)",
+		"own name:      nas.lan → 192.168.1.10 (the agent on the main node is linked to it)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status missing %q:\n%s", want, out)
 		}
@@ -87,12 +91,12 @@ func TestCLIAgentStatus(t *testing.T) {
 	}
 
 	// resolve finds the responder through status.json and expands bare names.
-	out, errOut, code = runCLI(t, "resolve", "alpha", "--state-dir", stateDir)
-	if code != 0 || !strings.Contains(out, "alpha.lan.\t10\tIN\tA\t192.168.1.11") || !strings.Contains(out, "/udp") {
-		t.Errorf("resolve alpha: code %d err %q\n%s", code, errOut, out)
+	out, errOut, code = runCLI(t, "resolve", "nas", "--state-dir", stateDir)
+	if code != 0 || !strings.Contains(out, "nas.lan.\t10\tIN\tA\t192.168.1.10") || !strings.Contains(out, "/udp") {
+		t.Errorf("resolve nas: code %d err %q\n%s", code, errOut, out)
 	}
-	out, _, code = runCLI(t, "resolve", "ALPHA.lan.", "--tcp", "--state-dir", stateDir)
-	if code != 0 || !strings.Contains(out, "192.168.1.11") || !strings.Contains(out, "/tcp") {
+	out, _, code = runCLI(t, "resolve", "NAS.lan.", "--tcp", "--state-dir", stateDir)
+	if code != 0 || !strings.Contains(out, "192.168.1.10") || !strings.Contains(out, "/tcp") {
 		t.Errorf("resolve --tcp: code %d\n%s", code, out)
 	}
 	for _, tc := range []struct {
@@ -100,10 +104,11 @@ func TestCLIAgentStatus(t *testing.T) {
 		want string
 	}{
 		{[]string{"nope"}, "NXDOMAIN"},
-		{[]string{"alpha", "--type", "AAAA"}, "no AAAA record"},
+		{[]string{"nas", "--type", "AAAA"}, "no AAAA record"},
 		{[]string{"example.com."}, "REFUSED"},
-		{[]string{"alpha", "--type", "BOGUS"}, "unknown type"},
-		{[]string{"alpha", "--dns", "127.0.0.1:1"}, "is the agent running"},
+		{[]string{"nas", "--type", "BOGUS"}, "unknown type"},
+		{[]string{"nas", "--dns", "127.0.0.1:1"}, "is the agent running"},
+		{[]string{"alpha"}, "NXDOMAIN"}, // the hostname does not become a second name
 	} {
 		_, errOut, code := runCLI(t, append(append([]string{"resolve"}, tc.args...), "--state-dir", stateDir)...)
 		if code == 0 || !strings.Contains(errOut, tc.want) {
@@ -117,7 +122,7 @@ func TestCLIAgentStatus(t *testing.T) {
 
 	// Agent machine without an admin token: agent section only, success.
 	out, errOut, code = runCLI(t, "status", "--state-dir", stateDir, "--data-dir", t.TempDir())
-	if code != 0 || !strings.Contains(out, "alpha.lan") || strings.Contains(out, "nodes:") {
+	if code != 0 || !strings.Contains(out, "nas.lan") || strings.Contains(out, "nodes:") {
 		t.Errorf("agent only: code %d err %q\n%s", code, errOut, out)
 	}
 

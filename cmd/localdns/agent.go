@@ -252,7 +252,11 @@ func printAgentStatus(w io.Writer, st agent.Status, now time.Time) {
 			name += " (not registered)"
 		}
 	}
-	fmt.Fprintf(tw, "name:\t%s → %s\n", name, orDash(st.IP))
+	linked := ""
+	if st.MainNode {
+		linked = " (the main node's own record: name and IP from server.conf)"
+	}
+	fmt.Fprintf(tw, "name:\t%s → %s%s\n", name, orDash(st.IP), linked)
 	fmt.Fprintf(tw, "node id:\t%s\n", st.NodeID)
 	sync := "never synced"
 	if !st.LastSync.IsZero() {

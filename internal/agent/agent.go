@@ -856,9 +856,48 @@ func (a *Agent) checkIP(ctx context.Context) bool {
 		a.log.Info("local IP", "ip", ip)
 	}
 	a.ip = ip
-	a.status.IP = ip.String()
-	a.table.SetSelf(a.st.NodeID, a.st.Name, ip)
+	a.updateSelfLocked()
 	return true
+}
+
+// selfIPLocked is the address of the agent's own record: the locally
+// detected one, or for an agent linked to the main node's own record the
+// address the server registered (self_ip). Caller holds a.mu.
+func (a *Agent) selfIPLocked() netip.Addr {
+	if a.st.MainNode {
+		if ip, err := netip.ParseAddr(a.st.MainIP); err == nil {
+			return ip
+		}
+	}
+	return a.ip
+}
+
+// updateSelfLocked refreshes the own record and the status IP. Caller holds a.mu.
+func (a *Agent) updateSelfLocked() {
+	ip := a.selfIPLocked()
+	if ip.IsValid() {
+		a.status.IP = ip.String()
+	}
+	a.table.SetSelf(a.st.NodeID, a.st.Name, ip)
+}
+
+// setMainNodeLocked records whether the server linked this agent to the
+// main node's own record (it runs on the main node's machine), and the
+// address the server keeps for it. Caller holds a.mu.
+func (a *Agent) setMainNodeLocked(main bool, ip netip.Addr) {
+	mainIP := ""
+	if main && ip.IsValid() {
+		mainIP = ip.String()
+	}
+	if a.st.MainNode == main && a.st.MainIP == mainIP {
+		return
+	}
+	if main && !a.st.MainNode {
+		a.log.Info("linked to the main node's own record (this agent runs on the main node; its name and IP come from server.conf)", "ip", mainIP)
+	}
+	a.st.MainNode, a.st.MainIP = main, mainIP
+	a.saveStateLocked()
+	a.updateSelfLocked()
 }
 
 func (a *Agent) hostname() string {
@@ -895,9 +934,13 @@ func (a *Agent) register(ctx context.Context) error {
 	}
 	a.node = base.WithToken(res.NodeKey)
 	a.reported = ip
-	a.table.SetSelf(id, res.Name, a.ip)
+	a.setMainNodeLocked(res.MainNode, res.IP)
+	a.updateSelfLocked()
 	a.mu.Unlock()
-	a.log.Info("registered", "name", res.FQDN, "ip", ip, "warning", res.Warning)
+	if res.IP.IsValid() {
+		ip = res.IP // the server's view (for the main node's own record: self_ip)
+	}
+	a.log.Info("registered", "name", res.FQDN, "ip", ip, "main_node", res.MainNode, "warning", res.Warning)
 	if res.Warning != "" {
 		a.log.Warn(res.Warning)
 	}
@@ -934,6 +977,7 @@ func (a *Agent) heartbeat(ctx context.Context, node *client.Client) error {
 	a.reported = ip
 	a.nameWarn = res.Warning
 	a.setNameLocked(res.Name)
+	a.setMainNodeLocked(res.MainNode, res.IP)
 	if res.Warning == "" && a.st.Preferred != a.st.Name {
 		// No warning means name == preferred (an admin rename sets both).
 		a.st.Preferred = a.st.Name
@@ -953,7 +997,7 @@ func (a *Agent) setNameLocked(name string) {
 	a.log.Info("node name changed by the server", "old", a.st.Name, "new", name)
 	a.st.Name = name
 	a.saveStateLocked()
-	a.table.SetSelf(a.st.NodeID, name, a.ip)
+	a.updateSelfLocked()
 }
 
 func (a *Agent) saveStateLocked() {
@@ -1070,8 +1114,13 @@ func (a *Agent) Status() Status {
 		o := a.sys.Status()
 		st.OS = &o
 	}
+	st.MainNode = a.st.MainNode
+	ipWarn := a.ipWarn
+	if a.st.MainNode && a.st.MainIP != "" {
+		ipWarn = "" // the server keeps the main node's own IP; the detected one is not used
+	}
 	st.Warnings = nil
-	for _, w := range []string{a.nameWarn, a.ipWarn, a.suffixWarn} {
+	for _, w := range []string{a.nameWarn, ipWarn, a.suffixWarn} {
 		if w != "" {
 			st.Warnings = append(st.Warnings, w)
 		}

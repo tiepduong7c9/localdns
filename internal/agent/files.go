@@ -33,6 +33,8 @@ type persisted struct {
 	RequestedName string `json:"requested_name,omitempty"` // `name` from the config at registration
 	Name          string `json:"name,omitempty"`           // assigned name
 	Preferred     string `json:"preferred,omitempty"`
+	MainNode      bool   `json:"main_node,omitempty"` // linked to the main node's own record (agent on the main node)
+	MainIP        string `json:"main_ip,omitempty"`   // the IP the server keeps for that record
 }
 
 func newNodeID() string {
@@ -128,6 +130,7 @@ type Status struct {
 	FQDN       string `json:"fqdn,omitempty"`
 	Preferred  string `json:"preferred,omitempty"`
 	IP         string `json:"ip,omitempty"`
+	MainNode   bool   `json:"main_node,omitempty"` // this agent runs on the main node and shares its own record
 
 	Suffix     string    `json:"suffix"`
 	MapEpoch   string    `json:"map_epoch,omitempty"`
