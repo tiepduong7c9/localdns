@@ -193,7 +193,12 @@ var checkMainNode = func(w io.Writer, cfg agent.Config, fp []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if cfg.Server != "" {
-		if _, err := client.New(agent.ServerAddr(cfg.Server), fp, "").Health(ctx); err != nil {
+		c := client.New(agent.ServerAddr(cfg.Server), fp, "")
+		err := retryReach(ctx, func(ctx context.Context) error {
+			_, err := c.Health(ctx)
+			return err
+		})
+		if err != nil {
 			fmt.Fprintf(w, "warning: main node %s is not reachable now (%v); the agent will keep trying\n", cfg.Server, err)
 		}
 		return
@@ -205,6 +210,36 @@ var checkMainNode = func(w io.Writer, cfg agent.Config, fp []byte) {
 		return
 	}
 	fmt.Fprintf(w, "Found the main node at %s (certificate verified).\n", addr)
+}
+
+// reachWait is how long install keeps retrying the main node's health
+// check before it warns. A server started a moment earlier (`systemctl
+// start localdns-server` right before `localdns install`) needs a second or
+// two before it accepts connections.
+var reachWait = 5 * time.Second
+
+// retryReach calls check until it succeeds or about reachWait has passed,
+// with a short growing pause between attempts, and returns the last error.
+func retryReach(ctx context.Context, check func(context.Context) error) error {
+	pause := 100 * time.Millisecond
+	start := time.Now()
+	var waited time.Duration
+	for {
+		actx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		err := check(actx)
+		cancel()
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		// waited counts the pauses (tests replace sleep); the clock covers
+		// slow attempts.
+		if waited+pause > reachWait || time.Since(start)+pause > reachWait {
+			return err
+		}
+		sleep(pause)
+		waited += pause
+		pause = min(pause*2, time.Second)
+	}
 }
 
 func cmdUninstall(args []string, stdout io.Writer) error {
