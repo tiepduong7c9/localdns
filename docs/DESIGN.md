@@ -68,7 +68,7 @@ One binary, `localdns`, with sub-commands for each role.
 ```
 
 - **Server** (`localdns server`): owns the registry, API, discovery responder.
-  Optionally registers itself as a node (`register_self = true`) so the NAS gets
+  Optionally registers itself as a node (`register_self = true`) so the main node gets
   a name without running a separate agent.
 - **Agent** (`localdns agent`): long-running daemon (launchd on macOS, systemd on
   Linux). Needs root because it edits resolver config (installer asks; see §9).
@@ -878,7 +878,7 @@ source instead of pulling, and a `user:` line (see Permissions).
 1. Create a folder, e.g. `/volume1/docker/localdns`, with a `data` subfolder,
    and put `docker-compose.yml` in it.
 2. Create `data/server.conf` with `self_ip = "<NAS IP>"` (avoids
-   auto-detection picking a wrong interface) and optionally `self_name = "nas"`.
+   auto-detection picking a wrong interface) and optionally `self_name = "main-node"`.
 3. `sudo chown -R 65532:65532 /volume1/docker/localdns/data` once over SSH.
 4. Container Manager → Project → Create from that folder ("Use existing
    docker-compose.yml") and start it. It pulls the image.

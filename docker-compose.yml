@@ -41,7 +41,7 @@ services:
     # On a NAS set at least self_ip to the NAS address, which skips interface
     # auto-detection. Example:
     #   suffix    = "lan"
-    #   self_name = "nas"
+    #   self_name = "main-node"
     #   self_ip   = "192.168.1.10"
     # advertise = "192.168.1.10" pins the address handed out by discovery
     # (default: the NAS address facing each agent); discovery = "" turns

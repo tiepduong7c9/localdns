@@ -7,7 +7,7 @@ between containers on a Docker bridge network (`scripts/e2e-docker-discovery.sh`
 
 The main node can be **Docker on the NAS** (step 1 below) or **native in a
 Proxmox LXC container** ([DEPLOY-PROXMOX.md](DEPLOY-PROXMOX.md); then skip
-step 1, use the container's IP for `<NAS-IP>`, and in steps 1 and 6 use
+step 1, get the token there, and in step 6 use
 `localdns status --data-dir /var/lib/localdns`, `localdns server token --data-dir /var/lib/localdns`,
 `systemctl stop localdns-server` / `systemctl start localdns-server` and
 `journalctl -u localdns-server` in the container instead of the `docker` commands).
@@ -19,7 +19,7 @@ on this Mac, which changes system DNS while it runs, like the M4 test;
 `sudo localdns uninstall --purge` (step 7) undoes it.
 
 The code blocks contain only commands (no `# comments`: zsh does not treat
-them as comments when pasted). Replace `<NAS-IP>` and `<nas-user>` with your
+them as comments when pasted). Replace `<MAIN-NODE-IP>` (the main node's IP), `<NAS-IP>` and `<nas-user>` with your
 values. Mac commands run from the repo root.
 
 ## 1. Update the main node on the NAS
@@ -92,11 +92,11 @@ skipped:   lo0 (loopback), utun0 (point-to-point), awdl0 (VPN/virtual), …
 pinned:    <fingerprint> (from --join-token)
 
 API                FROM               HOST  FINGERPRINT    MATCH  TLS
-<NAS-IP>:7053      <NAS-IP>:7054      …     <fingerprint>  yes    yes  ← chosen
+<MAIN-NODE-IP>:7053      <MAIN-NODE-IP>:7054      …     <fingerprint>  yes    yes  ← chosen
 ```
 
 If it says `no answers`: see Troubleshooting at the end. Running it again
-should give the same result; `status` on the NAS now counts the queries.
+should give the same result; `status` on the main node now counts the queries.
 
 ## 3. Install the agent without --server
 
@@ -113,7 +113,7 @@ Expected among the output:
 note: no --server given: the agent will find the main node by UDP broadcast (port 7054),
   accept it only if its certificate matches the join token, and remember the address.
 ...
-Found the main node at <NAS-IP>:7053 (certificate verified).
+Found the main node at <MAIN-NODE-IP>:7053 (certificate verified).
 ```
 
 ## 4. Checks
@@ -126,8 +126,8 @@ ping -c 1 "$(scutil --get LocalHostName | tr 'A-Z' 'a-z').lan"
 Expected in `status`:
 
 ```text
-main node:  <NAS-IP>:7053 (discovered) — connected, last contact …
-discovery:  found <NAS-IP>:7053 … ago — udp 7054, 1 round this run
+main node:  <MAIN-NODE-IP>:7053 (discovered) — connected, last contact …
+discovery:  found <MAIN-NODE-IP>:7053 … ago — udp 7054, 1 round this run
 os:         macos-resolver (mode auto) — applied, healthy …
 ```
 
@@ -145,13 +145,13 @@ localdns status
 Expected:
 
 ```text
-main node:  <NAS-IP>:7053 (remembered) — connected, …
+main node:  <MAIN-NODE-IP>:7053 (remembered) — connected, …
 discovery:  using the remembered address (no search needed) — udp 7054, 0 rounds this run
 ```
 
 ## 6. Main node away for 3 minutes (rediscovery)
 
-On the NAS:
+On the NAS (or `systemctl stop localdns-server` in the LXC):
 
 ```sh
 sudo docker stop localdns
@@ -167,12 +167,12 @@ Expected (the agent searches after 2 minutes unreachable; names keep
 resolving from the cache meanwhile):
 
 ```text
-main node:  <NAS-IP>:7053 (remembered) — unreachable since …
+main node:  <MAIN-NODE-IP>:7053 (remembered) — unreachable since …
 discovery:  main node unreachable, searching by broadcast — udp 7054, N rounds this run, next in …
               last result: main node not found: no answer to the broadcast …
 ```
 
-Start the container again on the NAS:
+Start the main node again on the NAS (or `systemctl start localdns-server` in the LXC):
 
 ```sh
 sudo docker start localdns
@@ -197,10 +197,10 @@ rm -f localdns
 
 ## Troubleshooting
 
-- `discover` gets `no answers`, but `curl -k https://<NAS-IP>:7053/v1/health`
+- `discover` gets `no answers`, but `curl -k https://<MAIN-NODE-IP>:7053/v1/health`
   works: broadcasts do not reach the container. Check `network_mode: host` in
   `docker-compose.yml` (Container Manager → Project → localdns → YAML) and the
-  DSM firewall (7054/udp). `./localdns discover --join-token "$TOKEN" --target <NAS-IP>`
+  DSM firewall (7054/udp). `./localdns discover --join-token "$TOKEN" --target <MAIN-NODE-IP>`
   sends a unicast query: if that answers, only broadcast is blocked.
 - `MATCH no`: the token is from another server (or the NAS certificate was
   regenerated); get the token again with `server token`.

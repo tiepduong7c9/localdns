@@ -179,14 +179,14 @@ func printRound(w io.Writer, res discovery.Result, fp []byte, tokenFrom string) 
 // printNoAnswerHint lists the usual reasons nothing answers.
 func printNoAnswerHint(w io.Writer, targeted bool) {
 	fmt.Fprintln(w, "\nhint: no main node answered. Check that:")
-	fmt.Fprintln(w, "  - the main node is running (docker ps / docker logs localdns on the NAS)")
+	fmt.Fprintln(w, "  - the main node is running (systemctl status localdns-server, or docker logs localdns)")
 	fmt.Fprintln(w, "  - its container uses host networking (network_mode: host); broadcasts never reach a bridge network")
 	fmt.Fprintln(w, "  - its firewall allows 7053/tcp and 7054/udp from the LAN")
 	fmt.Fprintln(w, "    (DSM: Control Panel → Security → Firewall → Edit Rules)")
 	if targeted {
 		fmt.Fprintln(w, "  - the --target address is the main node's LAN IP and the port is its discovery port (7054)")
 	} else {
-		fmt.Fprintln(w, "  - broadcasts reach it: try --target <NAS-IP> to ask it directly (works across routers/VLANs too)")
+		fmt.Fprintln(w, "  - broadcasts reach it: try --target <main-node-IP> to ask it directly (works across routers/VLANs too)")
 	}
 }
 

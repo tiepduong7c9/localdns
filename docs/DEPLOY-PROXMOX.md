@@ -47,7 +47,7 @@ Or on the **Proxmox host** (the root password is asked interactively;
 `--ssh-public-keys <file>` adds an SSH key instead or as well):
 
 ```sh
-pct create <CTID> local:vztmpl/<template> --hostname lanmain --unprivileged 1 --features nesting=1 --cores 1 --memory 256 --swap 256 --rootfs local-lvm:2 --net0 name=eth0,bridge=vmbr0,ip=192.168.1.220/24,gw=192.168.1.1 --nameserver 192.168.1.1 --onboot 1 --password
+pct create <CTID> local:vztmpl/<template> --hostname main-node --unprivileged 1 --features nesting=1 --cores 1 --memory 256 --swap 256 --rootfs local-lvm:2 --net0 name=eth0,bridge=vmbr0,ip=192.168.1.220/24,gw=192.168.1.1 --nameserver 192.168.1.1 --onboot 1 --password
 pct start <CTID>
 ```
 
@@ -123,16 +123,20 @@ In the **container**:
 ```sh
 useradd --system --home-dir /var/lib/localdns --no-create-home --shell /usr/sbin/nologin localdns
 install -d -m 700 -o localdns -g localdns /var/lib/localdns
-printf 'self_name = "lanmain"\nself_ip = "192.168.1.220"\n' > /var/lib/localdns/server.conf
+printf 'self_name = "main-node"\nself_ip = "192.168.1.220"\n' > /var/lib/localdns/server.conf
 chown localdns:localdns /var/lib/localdns/server.conf
 ```
 
 `self_ip` is the address registered for the main node's own name
-(`lanmain.lan` here); without it the server guesses from its interfaces.
+(`main-node.lan` here); without it the server guesses from its interfaces.
 `self_name` defaults to the hostname. `localdns` and `localhost` are reserved
 names: with such a hostname, set another `self_name`, or the main node does
 not register its own name (the journal shows `register_self failed`). Other keys (`suffix`, `node_expiry`, …)
 are in DESIGN.md §10.
+
+To rename the main node later, change `self_name` and run
+`systemctl restart localdns-server`: its one record is renamed in place, so
+the old name disappears from every agent's map (no `localdns nodes rm` needed).
 
 The data dir holds the TLS key, the tokens and the registry; it must stay
 owned by `localdns` and `0700`.
@@ -212,7 +216,9 @@ chown -R localdns:localdns /var/lib/localdns
 chmod 700 /var/lib/localdns
 ```
 
-Add `self_ip` for the new address to `server.conf` (or remove the old one).
+In `server.conf`, replace the NAS values with `self_ip = "192.168.1.220"` and
+`self_name = "main-node"`; the main node's old record (e.g. `nas`) is renamed,
+not duplicated.
 Agents that remembered the NAS address find the container by discovery
 after about 2 minutes; agents with `server = <NAS-IP>` in `agent.conf` need
 that line changed.

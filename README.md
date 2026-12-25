@@ -219,7 +219,7 @@ the last map in `map.json` and its live status in `status.json` in its state dir
 
 The data dir holds `state.json`, `tls.crt`/`tls.key`, `join.token` and
 `admin.token`. Admin commands read `admin.token` from it; from another machine
-use `--server <nas-ip> --admin-token-file <file>` (or `LOCALDNS_ADMIN_TOKEN`).
+use `--server <main-node-ip> --admin-token-file <file>` (or `LOCALDNS_ADMIN_TOKEN`).
 
 ## Synology (Docker, Container Manager)
 
@@ -229,7 +229,7 @@ image `ghcr.io/tiepduong7c9/localdns:latest` (amd64 and arm64 NAS models).
 1. In File Station create a folder, e.g. `/volume1/docker/localdns`, with a
    `data` subfolder, and put this repo's `docker-compose.yml` in it.
 2. Create `data/server.conf` with at least the NAS's own address (use its real
-   IP), for example `self_ip = "192.168.1.10"` and `self_name = "nas"`, one
+   IP), for example `self_ip = "192.168.1.10"` and `self_name = "main-node"`, one
    setting per line.
 3. Over SSH, give the data folder to the container's user (uid 65532) once:
 
