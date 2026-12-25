@@ -444,3 +444,33 @@ func TestBadSuffix(t *testing.T) {
 		t.Error("invalid suffix accepted")
 	}
 }
+
+// Changing self_name and restarting renames the one self record; the old
+// name does not linger and is free for others (e.g. a custom name "nas").
+func TestSelfRenameAcrossRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	r, c := newTestRegistry(t, path)
+	old, err := r.EnsureSelf(SelfParams{Hostname: "DS920", RequestedName: "nas", IP: ip("192.168.1.10")})
+	if err != nil || old.Name != "nas" {
+		t.Fatalf("self %+v %v", old, err)
+	}
+	if err := r.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	r2, err := Open(Options{Path: path, Suffix: "lan", Now: c.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := r2.EnsureSelf(SelfParams{Hostname: "lxc", RequestedName: "main-node", IP: ip("192.168.1.220")})
+	if err != nil || n.Name != "main-node" || n.ID != old.ID {
+		t.Fatalf("renamed self %+v %v (old ID %s)", n, err, old.ID)
+	}
+	m := r2.Map()
+	if len(r2.Nodes()) != 1 || len(m.Records) != 1 || m.Records[0].Name != "main-node" || m.Records[0].IP != ip("192.168.1.220") {
+		t.Fatalf("after rename: nodes %+v records %+v", r2.Nodes(), m.Records)
+	}
+	if _, err := r2.PutName("nas", ip("192.168.1.10"), "the NAS", false); err != nil {
+		t.Errorf("old self name not free: %v", err)
+	}
+}
