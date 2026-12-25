@@ -28,6 +28,8 @@ var (
 	executable = os.Executable    //
 	stopWait   = 20 * time.Second // uninstall: wait for the agent to exit
 	sleep      = time.Sleep       //
+	// agentConfigPath is the default agent config (tests point it elsewhere).
+	agentConfigPath = agent.DefaultConfigPath
 )
 
 func sysEnv() sysdns.Env { return sysdns.Env{Root: sysRoot, Run: sysRunner} }
@@ -86,7 +88,7 @@ func shellQuote(s string) string {
 
 func cmdInstall(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
-	configPath := fs.String("config", agent.DefaultConfigPath, "agent config file to write")
+	configPath := fs.String("config", agentConfigPath, "agent config file to write")
 	srv := fs.String("server", "", "main node host[:port] (default: find it by UDP broadcast)")
 	joinToken := fs.String("join-token", "", "join token (from `localdns server token` on the main node)")
 	name := fs.String("name", "", "requested name (default: hostname)")
@@ -207,7 +209,7 @@ var checkMainNode = func(w io.Writer, cfg agent.Config, fp []byte) {
 
 func cmdUninstall(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("uninstall", flag.ContinueOnError)
-	configPath := fs.String("config", agent.DefaultConfigPath, "agent config file")
+	configPath := fs.String("config", agentConfigPath, "agent config file")
 	purge := fs.Bool("purge", false, "also delete the config and the agent state (node identity)")
 	pos, err := parseArgs(fs, args)
 	if err != nil {

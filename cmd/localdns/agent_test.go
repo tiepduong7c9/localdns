@@ -28,6 +28,7 @@ func TestMain(m *testing.M) {
 	os.MkdirAll(filepath.Join(sysRoot, "etc"), 0o755)
 	os.MkdirAll(filepath.Join(sysRoot, "run/systemd/system"), 0o755)
 	sysRunner = &cmdRecorder{}
+	agentConfigPath = filepath.Join(sysRoot, agent.DefaultConfigPath)
 	geteuid = func() int { return 1000 }
 	code := m.Run()
 	os.RemoveAll(dir)

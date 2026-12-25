@@ -29,7 +29,7 @@ func cmdResolve(args []string, w io.Writer) error {
 	qtype := fs.String("type", "A", "query type: A, AAAA, SOA, NS, MX, TXT, ANY")
 	tcp := fs.Bool("tcp", false, "query over TCP (default UDP, TCP if truncated)")
 	stateDir := fs.String("state-dir", agent.DefaultStateDir(), "agent state dir (to find the responder address)")
-	configPath := fs.String("config", agent.DefaultConfigPath, "agent config file (fallback for the address and suffix)")
+	configPath := fs.String("config", agentConfigPath, "agent config file (fallback for the address and suffix)")
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return err

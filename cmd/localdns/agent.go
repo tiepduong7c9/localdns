@@ -37,7 +37,7 @@ func agentConfig(configPath string, explicit bool) (agent.Config, error) {
 
 func cmdAgent(args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("agent", flag.ContinueOnError)
-	configPath := fs.String("config", agent.DefaultConfigPath, "config file")
+	configPath := fs.String("config", agentConfigPath, "config file")
 	stateDir := fs.String("state-dir", "", "state dir (default: platform dir, env LOCALDNS_STATE_DIR)")
 	srv := fs.String("server", "", "main node host[:port]")
 	joinToken := fs.String("join-token", "", "join token (prefer the config file: flags are visible in ps)")
@@ -182,7 +182,7 @@ func installedAgent(stateDir string) (bool, time.Time) {
 	var newest time.Time
 	found := false
 	for _, p := range []string{
-		filepath.Join(sysRoot, agent.DefaultConfigPath),
+		agentConfigPath,
 		filepath.Join(sysRoot, service.ServiceFile(runtime.GOOS)),
 		filepath.Join(stateDir, service.ManifestFile),
 		filepath.Join(stateDir, agent.StateFile),

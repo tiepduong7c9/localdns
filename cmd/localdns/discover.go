@@ -56,7 +56,7 @@ func discoverJoinToken(flagTok, configPath string) (tok, from string) {
 func cmdDiscover(args []string, w io.Writer) error {
 	fs := flag.NewFlagSet("discover", flag.ContinueOnError)
 	joinToken := fs.String("join-token", "", "join token to check fingerprints against (default: env LOCALDNS_JOIN_TOKEN, then agent.conf)")
-	configPath := fs.String("config", agent.DefaultConfigPath, "agent config to read the join token and discovery_port from")
+	configPath := fs.String("config", agentConfigPath, "agent config to read the join token and discovery_port from")
 	port := fs.Int("port", 0, "server discovery port (default: discovery_port from agent.conf, else 7054)")
 	wait := fs.Duration("wait", 3*time.Second, "how long to listen for answers")
 	var targets addrList
