@@ -22,6 +22,7 @@ import (
 	"github.com/tiepduong7c9/localdns/internal/certs"
 	"github.com/tiepduong7c9/localdns/internal/discovery"
 	"github.com/tiepduong7c9/localdns/internal/fsutil"
+	"github.com/tiepduong7c9/localdns/internal/join"
 	"github.com/tiepduong7c9/localdns/internal/netutil"
 	"github.com/tiepduong7c9/localdns/internal/registry"
 	"github.com/tiepduong7c9/localdns/internal/token"
@@ -42,8 +43,10 @@ type Server struct {
 	reg     *registry.Registry
 	cert    tls.Certificate
 	fp      []byte
+	certSHA []byte // full SHA-256 of the certificate (join-by-approval codes)
 	started time.Time
 	lim     *limiter
+	joins   *joins
 
 	mu        sync.Mutex
 	joinTok   token.Token
@@ -79,6 +82,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Server, error) {
 		log:     log,
 		started: time.Now(),
 		lim:     newLimiter(10, time.Minute, time.Now),
+		joins:   newJoins(time.Now),
 		done:    make(chan struct{}),
 
 		localAddrs: netutil.Interfaces,
@@ -87,6 +91,7 @@ func New(cfg Config, version string, log *slog.Logger) (*Server, error) {
 	if s.cert, s.fp, err = certs.LoadOrCreate(cfg.DataDir); err != nil {
 		return nil, err
 	}
+	s.certSHA = join.CertSHA256(s.cert.Certificate[0])
 	if s.joinTok, err = s.loadOrCreateToken(JoinTokenFile, token.Join); err != nil {
 		return nil, err
 	}
@@ -328,6 +333,7 @@ func (s *Server) sweepLoop(ctx context.Context) {
 				s.log.Error("sweep", "err", err)
 			}
 			s.lim.cleanup()
+			s.sweepJoins()
 		}
 	}
 }

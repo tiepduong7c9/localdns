@@ -29,6 +29,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/map", s.nodeAuth(s.handleMap))
 	mux.HandleFunc("DELETE /v1/nodes/self", s.nodeAuth(s.handleDeregister))
 
+	// Join by approval (DESIGN.md §12): no auth, rate-limited; after the
+	// first step the request ID is the bearer token.
+	mux.HandleFunc("POST /v1/join", s.handleJoinStart)
+	mux.HandleFunc("POST /v1/join/reveal", s.joinAuth(s.handleJoinReveal))
+	mux.HandleFunc("GET /v1/join/status", s.joinAuth(s.handleJoinStatus))
+	mux.HandleFunc("DELETE /v1/join", s.joinAuth(s.handleJoinCancel))
+
 	mux.HandleFunc("GET /v1/admin/status", s.adminAuth(s.handleStatus))
 	mux.HandleFunc("GET /v1/admin/nodes", s.adminAuth(s.handleListNodes))
 	mux.HandleFunc("PATCH /v1/admin/nodes/{id}", s.adminAuth(s.handleRenameNode))
@@ -38,6 +45,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/admin/names/{name}", s.adminAuth(s.handleDeleteName))
 	mux.HandleFunc("GET /v1/admin/join-token", s.adminAuth(s.handleGetJoinToken))
 	mux.HandleFunc("POST /v1/admin/join-token", s.adminAuth(s.handleRotateJoinToken))
+	mux.HandleFunc("GET /v1/admin/joins", s.adminAuth(s.handleListJoins))
+	mux.HandleFunc("POST /v1/admin/joins/{code}/approve", s.adminAuth(s.handleApproveJoin))
+	mux.HandleFunc("POST /v1/admin/joins/{code}/deny", s.adminAuth(s.handleDenyJoin))
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, api.CodeNotFound, "no such endpoint")
@@ -320,6 +330,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		Version: s.version, Epoch: m.Epoch, MapVersion: m.Version, Suffix: m.Suffix,
 		Fingerprint: token.FormatFingerprint(s.fp), Started: s.started,
 		Nodes: len(nodes), Names: len(s.reg.Names()), Discovery: s.discoveryStatus(),
+		Joins: s.joinsStatus(),
 	}
 	for _, n := range nodes {
 		if n.Online {

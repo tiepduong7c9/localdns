@@ -25,6 +25,7 @@ type Config struct {
 	SelfIP       string        // default = advertise IP, else auto-detected LAN IPv4
 	NodeExpiry   time.Duration // default 720h
 	Heartbeat    time.Duration // interval told to agents, default 30s
+	ApprovalJoin bool          // allow join by approval (short code), default true
 }
 
 // DefaultDataDir is the platform's default data dir. LOCALDNS_DATA_DIR
@@ -49,6 +50,7 @@ func DefaultConfig() Config {
 		RegisterSelf: true,
 		NodeExpiry:   registry.DefaultExpiry,
 		Heartbeat:    30 * time.Second,
+		ApprovalJoin: true,
 	}
 }
 
@@ -69,6 +71,7 @@ func LoadConfigFile(path string, c *Config) error {
 	b.String("self_ip", &c.SelfIP)
 	b.Duration("node_expiry", &c.NodeExpiry)
 	b.Duration("heartbeat", &c.Heartbeat)
+	b.Bool("approval_join", &c.ApprovalJoin)
 	if err := b.Err(); err != nil {
 		return fmt.Errorf("%s: %w", path, err)
 	}

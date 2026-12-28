@@ -35,6 +35,12 @@ func startServer(t *testing.T, dataDir string) *testServer {
 	cfg := DefaultConfig()
 	cfg.DataDir = dataDir
 	cfg.RegisterSelf = false
+	return startServerCfg(t, cfg)
+}
+
+// startServerCfg runs a server with cfg on 127.0.0.1:0.
+func startServerCfg(t *testing.T, cfg Config) *testServer {
+	t.Helper()
 	s, err := New(cfg, "test", nil)
 	if err != nil {
 		t.Fatal(err)
