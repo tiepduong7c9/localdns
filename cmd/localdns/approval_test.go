@@ -3,8 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -15,6 +20,8 @@ import (
 	"time"
 
 	"github.com/tiepduong7c9/localdns/internal/agent"
+	"github.com/tiepduong7c9/localdns/internal/api"
+	"github.com/tiepduong7c9/localdns/internal/certs"
 	"github.com/tiepduong7c9/localdns/internal/client"
 	"github.com/tiepduong7c9/localdns/internal/discovery"
 	"github.com/tiepduong7c9/localdns/internal/join"
@@ -34,6 +41,14 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 	return s.b.Write(p)
 }
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
+
+// confirmWith makes the approval confirmation read answer (instead of /dev/tty).
+func confirmWith(t *testing.T, answer string) {
+	t.Helper()
+	old := openConfirm
+	t.Cleanup(func() { openConfirm = old })
+	openConfirm = func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(answer)), nil }
+}
 
 func adminFor(t *testing.T, addr, dir string) *client.Client {
 	t.Helper()
@@ -166,6 +181,7 @@ func fastInstall(t *testing.T) {
 // `localdns install --approve`: the code is shown, the admin approves it,
 // and only then is the agent installed, without a join token.
 func TestInstallByApproval(t *testing.T) {
+	confirmWith(t, "y\n")
 	fastInstall(t)
 	addr, dir := startPlainServer(t)
 	conf := filepath.Join(t.TempDir(), "agent.conf")
@@ -186,7 +202,7 @@ func TestInstallByApproval(t *testing.T) {
 		t.Fatalf("output lacks %q:\n%s", what, out.String())
 	}
 	waitFor("Waiting for approval on the main node. Code: " + join.FormatCode(codes[0]))
-	waitFor("localdns approve " + codes[0])
+	waitFor("Approve it on the main node with: localdns approve " + codes[0] + " — then answer y here.")
 	if fileExists(filepath.Join(sysRoot, conf)) {
 		t.Fatal("agent.conf written before the approval")
 	}
@@ -196,7 +212,7 @@ func TestInstallByApproval(t *testing.T) {
 	if err := <-errc; err != nil {
 		t.Fatalf("install: %v\n%s", err, out.String())
 	}
-	for _, w := range []string{"Approved as lab.lan. Installing…", "Installing the localdns agent:"} {
+	for _, w := range []string{"Did you approve code " + join.FormatCode(codes[0]) + " on your main node? [y/N]", "Approved as lab.lan. Installing…", "Installing the localdns agent:"} {
 		if !strings.Contains(out.String(), w) {
 			t.Errorf("output lacks %q:\n%s", w, out.String())
 		}
@@ -256,6 +272,7 @@ func startServerFP(t *testing.T, dir string) (string, string) {
 }
 
 func TestInstallApprovalCancelAndDeny(t *testing.T) {
+	confirmWith(t, "y\n")
 	t.Setenv("LOCALDNS_STATE_DIR", t.TempDir())
 	addr, dir := startServer(t)
 	admin := adminFor(t, addr, dir)
@@ -293,6 +310,7 @@ func TestInstallApprovalCancelAndDeny(t *testing.T) {
 
 // Discovery without a token finds the one main node; its code is shown.
 func TestInstallApprovalDiscovers(t *testing.T) {
+	confirmWith(t, "y\n")
 	t.Setenv("LOCALDNS_STATE_DIR", t.TempDir())
 	disc, _ := startDiscoveryServer(t)
 	old := joinProber
@@ -323,7 +341,7 @@ func TestInstallWithoutTokenOrTerminal(t *testing.T) {
 	stdinIsTerminal = func() bool { return false }
 	conf := filepath.Join(t.TempDir(), "agent.conf")
 	_, errOut, code := runCLI(t, "install", "--config", conf, "--server", "192.168.1.10")
-	if code != 1 || !strings.Contains(errOut, "no terminal to show an approval code on") || !strings.Contains(errOut, "--approve") {
+	if code != 1 || !strings.Contains(errOut, "no terminal to show an approval code on") || !strings.Contains(errOut, "--join-token") {
 		t.Errorf("no token, no terminal: %d %q", code, errOut)
 	}
 	if fileExists(conf) {
@@ -346,6 +364,7 @@ func TestDiscoverAny(t *testing.T) {
 
 // `localdns join`: the approval step alone, into a state dir (no root).
 func TestCLIJoin(t *testing.T) {
+	confirmWith(t, "y\n")
 	addr, dir := startPlainServer(t)
 	state := t.TempDir()
 	var out syncBuffer
@@ -366,5 +385,130 @@ func TestCLIJoin(t *testing.T) {
 	_, errOut, code := runCLI(t, "join", "--state-dir", state, "--server", addr)
 	if code != 1 || !strings.Contains(errOut, "already holds an approved node key") {
 		t.Errorf("second join: %d %q", code, errOut)
+	}
+}
+
+// Answering anything but y/yes: nothing pinned or saved, the node record
+// the main node created is removed again, and the user is warned.
+func TestInstallApprovalNotConfirmed(t *testing.T) {
+	t.Setenv("LOCALDNS_STATE_DIR", t.TempDir())
+	addr, dir := startPlainServer(t)
+	admin := adminFor(t, addr, dir)
+	cfg := agent.DefaultConfig()
+	cfg.Server, cfg.IP = addr, "192.168.1.64"
+	for _, answer := range []string{"n\n", "\n", "yep\n", ""} {
+		confirmWith(t, answer)
+		var out syncBuffer
+		errc := make(chan error, 1)
+		go func() { errc <- approveJoinCtx(context.Background(), &out, cfg) }()
+		codes := waitPending(t, admin, 1)
+		if _, err := admin.ApproveJoin(testCtx(t), codes[0], ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-errc; !errors.Is(err, errNotConfirmed) {
+			t.Fatalf("answer %q: %v\n%s", answer, err, out.String())
+		}
+		if _, approved, _ := agent.Identity(cfg.StateDir); approved || fileExists(filepath.Join(cfg.StateDir, agent.StateFile)) {
+			t.Fatalf("answer %q: agent.json written", answer)
+		}
+		if ns, _ := admin.Nodes(testCtx(t)); len(ns) != 0 {
+			t.Fatalf("answer %q: node left registered: %+v", answer, ns)
+		}
+		if !strings.Contains(out.String(), "may have been talking to a\nfake main node") {
+			t.Errorf("answer %q: no warning:\n%s", answer, out.String())
+		}
+	}
+	confirmWith(t, "YES\n")
+	errc := make(chan error, 1)
+	go func() { errc <- approveJoinCtx(context.Background(), io.Discard, cfg) }()
+	codes := waitPending(t, admin, 1)
+	admin.ApproveJoin(testCtx(t), codes[0], "")
+	if err := <-errc; err != nil {
+		t.Fatalf("YES: %v", err)
+	}
+}
+
+// No terminal to confirm on: refused before any request is sent.
+func TestInstallApprovalNeedsTerminal(t *testing.T) {
+	t.Setenv("LOCALDNS_STATE_DIR", t.TempDir())
+	addr, dir := startPlainServer(t)
+	old := openConfirm
+	t.Cleanup(func() { openConfirm = old })
+	openConfirm = func() (io.ReadCloser, error) { return nil, errors.New("no tty") }
+	cfg := agent.DefaultConfig()
+	cfg.Server = addr
+	err := approveJoinCtx(context.Background(), io.Discard, cfg)
+	if err == nil || !strings.Contains(err.Error(), "needs a terminal") {
+		t.Fatalf("err = %v", err)
+	}
+	if js, _ := adminFor(t, addr, dir).Joins(testCtx(t)); len(js) != 0 {
+		t.Fatalf("request sent: %+v", js)
+	}
+}
+
+// A fake main node runs the protocol honestly with its own certificate and
+// "approves" at once. The user, who approved nothing, answers n: nothing
+// is pinned or saved, and the warning names the certificate it saw.
+func TestFakeMainNodeAutoApproveRejected(t *testing.T) {
+	t.Setenv("LOCALDNS_STATE_DIR", t.TempDir())
+	nS := join.NewNonce()
+	var mu sync.Mutex
+	deregistered := false
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/join", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		json.NewEncoder(w).Encode(api.JoinStarted{RequestID: "fake", ServerCommit: hex.EncodeToString(join.ServerCommit(nS)), Expires: time.Now().Add(time.Minute)})
+	})
+	mux.HandleFunc("POST /v1/join/reveal", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(api.JoinRevealed{ServerNonce: hex.EncodeToString(nS)})
+	})
+	mux.HandleFunc("GET /v1/join/status", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(api.JoinStatus{State: api.JoinApproved, Register: &api.RegisterResponse{
+			NodeKey: token.New(token.Node, nil).String(), Name: "victim", FQDN: "victim.lan"}})
+	})
+	mux.HandleFunc("DELETE /v1/nodes/self", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		deregistered = true
+		mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
+	})
+	certPEM, keyPEM, err := certs.Generate(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, _ := tls.X509KeyPair(certPEM, keyPEM)
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", certs.ServerConfig(cert))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := &http.Server{Handler: mux}
+	go hs.Serve(ln)
+	t.Cleanup(func() { hs.Close() })
+
+	confirmWith(t, "n\n")
+	cfg := agent.DefaultConfig()
+	cfg.Server, cfg.IP = ln.Addr().String(), "192.168.1.65"
+	var out syncBuffer
+	err = approveJoinCtx(context.Background(), &out, cfg)
+	if !errors.Is(err, errNotConfirmed) {
+		t.Fatalf("err = %v\n%s", err, out.String())
+	}
+	fakeFP := token.FormatFingerprint(token.Fingerprint(cert.Certificate[0]))
+	for _, w := range []string{"Approved by the main node. Did you approve code", "Not confirmed: nothing was pinned, saved or installed.",
+		"fake main node at " + ln.Addr().String() + " (certificate fingerprint " + fakeFP + ")"} {
+		if !strings.Contains(out.String(), w) {
+			t.Errorf("output lacks %q:\n%s", w, out.String())
+		}
+	}
+	if strings.Contains(out.String(), "Installing") {
+		t.Errorf("went on installing:\n%s", out.String())
+	}
+	if fileExists(filepath.Join(cfg.StateDir, agent.StateFile)) {
+		t.Fatal("agent.json written: the fake certificate was pinned")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !deregistered {
+		t.Error("the unconfirmed node key was not discarded")
 	}
 }

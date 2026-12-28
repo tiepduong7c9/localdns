@@ -91,7 +91,7 @@ func cmdInstall(args []string, stdout io.Writer) error {
 	configPath := fs.String("config", agentConfigPath, "agent config file to write")
 	srv := fs.String("server", "", "main node host[:port] (default: find it by UDP broadcast)")
 	joinToken := fs.String("join-token", "", "join token (from `localdns server token` on the main node); without it, install asks the main node for approval")
-	approve := fs.Bool("approve", false, "join by approval even without a terminal on stdin: print a code to approve on the main node (localdns approve <code>)")
+	approve := fs.Bool("approve", false, "join by approval even when stdin is not a terminal (install.sh); the code is still confirmed on this machine's terminal (/dev/tty)")
 	name := fs.String("name", "", "requested name (default: hostname)")
 	ip := fs.String("ip", "", "LAN IPv4 to register (default: auto-detect)")
 	mode := fs.String("mode", "", "OS integration: auto | resolver | hosts | off (default auto)")
@@ -149,7 +149,7 @@ func cmdInstall(args []string, stdout io.Writer) error {
 			needApproval = true
 		case !approved && geteuid() == 0:
 			return errors.New("no join token, and no terminal to show an approval code on.\n" +
-				"Run it in a terminal (it shows a code to approve on the main node), pass --approve to print the code anyway,\n" +
+				"Run it in a terminal (it shows a code to approve on the main node and asks you to confirm it here),\n" +
 				"or pass --join-token (on the main node: localdns server join-command)")
 		}
 	}

@@ -42,8 +42,8 @@ Usage:
                                                              launchd/systemd service (root); without
                                                              --server the agent discovers the main node;
                                                              without --join-token it shows a code to
-                                                             approve on the main node (--approve: even
-                                                             without a terminal)
+                                                             approve on the main node, then confirm with y
+                                                             (--approve: even if stdin is no terminal)
   localdns join [--state-dir d] [--server a] [--name n]      join by approval without installing the
                                                              service (node key → state dir; for
                                                              unprivileged localdns agent -state-dir d)

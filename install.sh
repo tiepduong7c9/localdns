@@ -12,7 +12,8 @@
 #
 #   curl -fsSL https://get.tiepduong.dev/localdns | sh -s -- --join-token 'ldj1-…' --server 192.168.1.220
 #
-# or, without a token, print a code to approve on the main node:
+# --approve joins by approval without asking for a token (it still needs a
+# terminal: the approval is confirmed on this machine with y):
 #
 #   curl -fsSL https://get.tiepduong.dev/localdns | sh -s -- --approve --server 192.168.1.220
 #
@@ -47,8 +48,8 @@
 # The download, the checksum check and discovery run as the calling user;
 # only the final `localdns install` runs as root (through sudo when needed).
 # Join by approval also runs in that root step: `localdns install --approve`
-# shows the code, waits for the admin and saves the node key straight into
-# the agent's state, so no credential passes through this script, a temp
+# shows the code, waits for the admin, asks on /dev/tty whether you approved
+# that code, and only then saves the node key straight into the agent's state, so no credential passes through this script, a temp
 # file or a command line.
 set -eu
 
@@ -182,13 +183,15 @@ Run it in a terminal (press Enter at the token question to approve this machine 
   curl -fsSL $short_url | sh
 or give everything up front:
   curl -fsSL $short_url | sh -s -- --join-token 'ldj1-…' --server <main-node-IP> --name <name>
-(or set LOCALDNS_TOKEN, LOCALDNS_SERVER, LOCALDNS_NAME), or print a code to approve on the main node:
-  curl -fsSL $short_url | sh -s -- --approve --server <main-node-IP>
+(or set LOCALDNS_TOKEN, LOCALDNS_SERVER, LOCALDNS_NAME). Join by approval needs a terminal.
 On the main node, 'localdns server join-command' prints these with the token filled in."
 	fi
-	if [ "$has_token" = 1 ] && [ "$has_approve" = 1 ]; then
-		die "use either a join token or --approve, not both"
-	fi
+fi
+if [ "$has_token" = 1 ] && [ "$has_approve" = 1 ]; then
+	die "use either a join token or --approve, not both"
+fi
+if [ "$has_approve" = 1 ] && [ "$tty" = 0 ]; then
+	die "join by approval needs a terminal: you confirm the approval on this machine. Run it in a terminal, or use --join-token."
 fi
 
 # Platform.

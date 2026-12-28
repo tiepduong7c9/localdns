@@ -217,7 +217,8 @@ echo "== approval: the installed binary shows the code; the admin approves it on
 # without the service (no root needed), run against the loopback main node.
 appr_state="$work/approval-state"
 appr_out="$work/approval.out"
-("$bin" join --state-dir "$appr_state" --server "127.0.0.1:$api_port" --name lab --ip 192.168.1.70 >"$appr_out" 2>&1) &
+printf 'y\n' >"$work/confirm-yes"
+(LOCALDNS_TTY="$work/confirm-yes" "$bin" join --state-dir "$appr_state" --server "127.0.0.1:$api_port" --name lab --ip 192.168.1.70 >"$appr_out" 2>&1) &
 appr_pid=$!
 code=""
 for _ in $(seq 100); do
@@ -231,8 +232,29 @@ expect "$code" pending
 out="$("$bin" approve "$code" --server "127.0.0.1:$api_port" --data-dir "$data")" || fail "approve: $out"
 expect "Approved $code: lab.lan" approve
 wait "$appr_pid" || fail "approval step failed: $(cat "$appr_out")"
+grep -q "Did you approve code $code on your main node? \[y/N\]" "$appr_out" || fail "no confirmation question: $(cat "$appr_out")"
 grep -q "Approved as lab.lan" "$appr_out" || fail "approval output: $(cat "$appr_out")"
 grep -q '"pinned_fp"' "$appr_state/agent.json" || fail "agent.json has no pin"
+
+echo "== approval: answering n on the new machine pins and saves nothing"
+nope_state="$work/approval-nope"
+printf 'n\n' >"$work/confirm-no"
+(LOCALDNS_TTY="$work/confirm-no" "$bin" join --state-dir "$nope_state" --server "127.0.0.1:$api_port" --name nope --ip 192.168.1.71 >"$appr_out" 2>&1) &
+appr_pid=$!
+code=""
+for _ in $(seq 100); do
+	code="$(sed -n 's/.*Code: \([0-9][0-9][0-9]-[0-9][0-9][0-9]\).*/\1/p' "$appr_out" | head -n 1)"
+	[ -n "$code" ] && break
+	sleep 0.1
+done
+[ -n "$code" ] || fail "no code shown: $(cat "$appr_out")"
+out="$("$bin" approve "$code" --server "127.0.0.1:$api_port" --data-dir "$data")" || fail "approve: $out"
+if wait "$appr_pid"; then fail "unconfirmed join succeeded: $(cat "$appr_out")"; fi
+grep -q "Not confirmed: nothing was pinned, saved or installed." "$appr_out" || fail "no refusal: $(cat "$appr_out")"
+grep -q "fake main node at 127.0.0.1:$api_port (certificate fingerprint" "$appr_out" || fail "no warning: $(cat "$appr_out")"
+[ ! -e "$nope_state/agent.json" ] || fail "agent.json written after n"
+out="$("$bin" nodes ls --server "127.0.0.1:$api_port" --data-dir "$data")" || fail "nodes ls: $out"
+reject "nope" nodes
 echo "ok"
 kill "$main_pid" 2>/dev/null || true
 wait "$main_pid" 2>/dev/null || true
@@ -249,9 +271,15 @@ expect "no main node answered" b3
 expect "Approval needs the main node: enter its IP address" b3
 expect "would run as root: localdns install --approve --server 192.168.1.9" b3
 
-echo "== approval: --approve without a terminal, and not together with a token"
-out="$(LOCALDNS_BASE_URL="file://$root" LOCALDNS_AGENT_CONF="$none_conf" sh -s -- --dry-run --approve --server 192.168.1.220 <"$repo/install.sh" 2>&1)" || fail "b4: $out"
+echo "== approval: --approve as a flag (terminal, no questions), not without a terminal, not with a token"
+: >"$work/empty"
+out="$(LOCALDNS_TTY="$work/empty" LOCALDNS_BASE_URL="file://$root" LOCALDNS_AGENT_CONF="$none_conf" sh -s -- --dry-run --yes --approve --server 192.168.1.220 <"$repo/install.sh" 2>&1)" || fail "b4: $out"
 expect "would run as root: localdns install --approve --server 192.168.1.220" b4
+if out="$(LOCALDNS_BASE_URL="file://$root" LOCALDNS_AGENT_CONF="$none_conf" sh -s -- --dry-run --approve --server 192.168.1.220 <"$repo/install.sh" 2>&1)"; then
+	fail "b7: --approve without a terminal succeeded"
+fi
+expect "join by approval needs a terminal" b7
+reject "fetching" b7
 if out="$(LOCALDNS_BASE_URL="file://$root" LOCALDNS_AGENT_CONF="$none_conf" sh -s -- --dry-run --approve --join-token "$fake_tok" <"$repo/install.sh" 2>&1)"; then
 	fail "b5: --approve with a token succeeded"
 fi
@@ -284,7 +312,7 @@ fi
 echo "$out"
 expect "a join token is needed and there is no terminal to ask for it" a12
 expect "curl -fsSL https://get.tiepduong.dev/localdns | sh -s -- --join-token 'ldj1-…'" a12
-expect "sh -s -- --approve --server <main-node-IP>" a12
+expect "Join by approval needs a terminal." a12
 reject "fetching" a12
 
 echo "== upgrade prompt on an installed machine"

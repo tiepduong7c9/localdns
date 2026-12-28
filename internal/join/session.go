@@ -164,6 +164,12 @@ func (s *Session) Wait(ctx context.Context) (api.RegisterResponse, error) {
 	}
 }
 
+// Discard deregisters the node an approval created, with its node key, over
+// the session's connection (the user did not confirm the approval).
+func (s *Session) Discard(ctx context.Context, nodeKey string) error {
+	return s.c.WithToken(nodeKey).Deregister(ctx)
+}
+
 // Cancel withdraws the request (best effort; Ctrl-C).
 func (s *Session) Cancel(ctx context.Context) error { return s.c.JoinCancel(ctx) }
 

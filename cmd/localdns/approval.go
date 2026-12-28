@@ -5,6 +5,7 @@ package main
 // token.
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -184,6 +186,15 @@ var (
 	}
 	joinProber = func(port int) discovery.Prober { return discovery.Prober{Port: uint16(port)} }
 	osHostname = os.Hostname
+	// openConfirm opens the terminal the approval is confirmed on:
+	// /dev/tty (stdin may be /dev/null under install.sh), or the file in
+	// LOCALDNS_TTY (tests; like install.sh's variable).
+	openConfirm = func() (io.ReadCloser, error) {
+		if p := os.Getenv("LOCALDNS_TTY"); p != "" {
+			return os.Open(p)
+		}
+		return os.Open("/dev/tty")
+	}
 )
 
 // errCancelled is returned when the user stops the approval wait.
@@ -204,6 +215,13 @@ func approveJoinCtx(ctx context.Context, w io.Writer, cfg agent.Config) error {
 	if err != nil {
 		return err
 	}
+	// The user confirms the approval on this machine's terminal (DESIGN.md
+	// §18.3: a fake main node can claim "approved"). No terminal, no join.
+	tty, err := openConfirm()
+	if err != nil {
+		return fmt.Errorf("join by approval needs a terminal on this machine to confirm the approval (%v);\nrun it in a terminal, or use a join token (--join-token)", err)
+	}
+	defer tty.Close()
 	server, hintFP := "", ""
 	if cfg.Server != "" {
 		server = agent.ServerAddr(cfg.Server)
@@ -249,8 +267,8 @@ func approveJoinCtx(ctx context.Context, w io.Writer, cfg agent.Config) error {
 		return fmt.Errorf("the main node at %s answered discovery with another certificate than its API presents; nothing was trusted", server)
 	}
 	fmt.Fprintf(w, "\nWaiting for approval on the main node. Code: %s\n\n", join.FormatCode(sess.Code()))
-	fmt.Fprintf(w, "  On the main node, check that the code matches and approve it:\n")
-	fmt.Fprintf(w, "    localdns pending\n    localdns approve %s\n\n", sess.Code())
+	fmt.Fprintf(w, "  Approve it on the main node with: localdns approve %s — then answer y here.\n", sess.Code())
+	fmt.Fprintf(w, "  (localdns pending there lists the request; check that the code matches.)\n")
 	fmt.Fprintf(w, "  Ctrl-C cancels. The request expires at %s.\n", sess.Expires().Local().Format("15:04"))
 	res, err := sess.Wait(ctx)
 	switch {
@@ -261,13 +279,51 @@ func approveJoinCtx(ctx context.Context, w io.Writer, cfg agent.Config) error {
 	case err != nil:
 		return err
 	}
+	fp := token.FormatFingerprint(sess.Pin())
+	fmt.Fprintf(w, "\nApproved by the main node. Did you approve code %s on your main node? [y/N] ", join.FormatCode(sess.Code()))
+	if !confirmed(ctx, tty) {
+		// Nothing is pinned or saved. The node record the (real) main node
+		// created is removed again with the key it sent (best effort).
+		discard(sess, res.NodeKey)
+		fmt.Fprintf(w, "\nNot confirmed: nothing was pinned, saved or installed.\n")
+		fmt.Fprintf(w, "If you did not approve code %s on your main node, this machine may have been talking to a\n", join.FormatCode(sess.Code()))
+		fmt.Fprintf(w, "fake main node at %s (certificate fingerprint %s).\n", server, fp)
+		fmt.Fprintf(w, "Your main node's fingerprint is in `localdns status` there.\n")
+		return errNotConfirmed
+	}
 	if err := agent.SaveApproval(cfg.StateDir, agent.Approval{NodeID: nodeID, Server: server, Pin: sess.Pin(),
 		RequestedName: cfg.Name, Register: res}); err != nil {
 		return fmt.Errorf("approved, but saving the node key failed: %w", err)
 	}
 	fmt.Fprintf(w, "\nApproved as %s. Installing…\n", res.FQDN)
-	fmt.Fprintf(w, "  (main node certificate %s is now pinned in %s)\n\n", token.FormatFingerprint(sess.Pin()), agent.StateFile)
+	fmt.Fprintf(w, "  (main node certificate %s is now pinned in %s)\n\n", fp, agent.StateFile)
 	return nil
+}
+
+// errNotConfirmed is returned when the user does not confirm the approval.
+var errNotConfirmed = errors.New("approval not confirmed on this machine; nothing was installed")
+
+// confirmed reads one answer line from tty: only "y" or "yes" (any case)
+// is a yes. Ctrl-C or end of input is a no.
+func confirmed(ctx context.Context, tty io.Reader) bool {
+	ans := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(tty).ReadString('\n')
+		ans <- strings.ToLower(strings.TrimSpace(line))
+	}()
+	select {
+	case a := <-ans:
+		return a == "y" || a == "yes"
+	case <-ctx.Done():
+		return false
+	}
+}
+
+// discard removes the node record of an unconfirmed approval, with its key.
+func discard(sess *join.Session, nodeKey string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	sess.Discard(ctx, nodeKey)
 }
 
 func withdraw(sess *join.Session) {
