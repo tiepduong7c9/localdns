@@ -125,3 +125,41 @@ func TestApprovedNameChangeKeepsKey(t *testing.T) {
 	a := newAgent(t, ts, state, "box", "192.168.1.32", noToken(), withName("renamed")).start(t)
 	waitFor(t, 5*time.Second, "connected with the old key", func() bool { return a.Status().Connected && a.Status().Name == "box" })
 }
+
+// An admin rename of a token-less node (empty name in agent.conf) sticks
+// across agent restarts: the agent takes the new name from the heartbeat,
+// keeps its key and never tries to register again.
+func TestApprovedNodeAdminRenamePersists(t *testing.T) {
+	ts := startServer(t, "", "")
+	state := t.TempDir()
+	approve(t, ts, state, "box", "192.168.1.33", "")
+	a := newAgent(t, ts, state, "box", "192.168.1.33", noToken()).start(t)
+	waitFor(t, 5*time.Second, "connected", func() bool { return a.Status().Connected && a.Status().Name == "box" })
+	if _, err := ts.admin().RenameNode(tctx(t), "box", "renamed"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 5*time.Second, "rename reaches the agent", func() bool { return a.Status().Name == "renamed" })
+	a.stop()
+
+	p, _ := loadState(filepath.Join(state, StateFile))
+	if p.Name != "renamed" || p.NodeKey == "" {
+		t.Fatalf("agent.json after rename: %+v", p)
+	}
+	b := newAgent(t, ts, state, "box", "192.168.1.33", noToken()).start(t)
+	if st := b.Status(); st.Name != "renamed" {
+		t.Errorf("name before the first heartbeat: %q", st.Name)
+	}
+	waitFor(t, 5*time.Second, "connected after restart", func() bool { return b.Status().Connected })
+	time.Sleep(300 * time.Millisecond) // a few heartbeats
+	st := b.Status()
+	if st.Name != "renamed" || st.LastError != "" || !st.Registered {
+		t.Fatalf("after restart: %+v", st)
+	}
+	ns, _ := ts.admin().Nodes(tctx(t))
+	if len(ns) != 1 || ns[0].Name != "renamed" || ns[0].Warning != "" {
+		t.Fatalf("server nodes: %+v", ns)
+	}
+	if !resolves(b, "renamed.lan", "192.168.1.33")() {
+		t.Error("own new name does not resolve")
+	}
+}
