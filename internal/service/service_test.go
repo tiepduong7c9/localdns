@@ -245,6 +245,44 @@ func TestReinstallFromInstalledBinary(t *testing.T) {
 	}
 }
 
+// On the main node the server's binary is already at BinaryPath. An agent
+// installed (or upgraded by install.sh) from another copy replaces it, but
+// uninstall must keep it; a binary the agent's install put there still goes.
+func TestInstallKeepsPreexistingBinaryOnUninstall(t *testing.T) {
+	r := newRig(t, "linux")
+	dst := filepath.Join(r.root, BinaryPath)
+	os.MkdirAll(filepath.Dir(dst), 0o755)
+	os.WriteFile(dst, []byte("server binary"), 0o755)
+	r.install(t, "/var/lib/localdns-agent")
+	r.install(t, "/var/lib/localdns-agent") // upgrade: still foreign
+	m, _ := readManifest(filepath.Join(r.root, "var/lib/localdns-agent", ManifestFile))
+	if m.BinaryInstalled {
+		t.Error("pre-existing binary recorded as installed by the agent")
+	}
+	if got := r.read(BinaryPath); got == "server binary" {
+		t.Error("binary not replaced")
+	}
+	if !strings.Contains(r.out.String(), "uninstall keeps it") {
+		t.Error(r.out.String())
+	}
+	if err := r.env.Uninstall(context.Background(), Uninstall{ConfigPath: confPath, StateDir: "/var/lib/localdns-agent"}); err != nil {
+		t.Fatal(err)
+	}
+	if !r.exists(BinaryPath) {
+		t.Error("uninstall deleted the binary the agent did not install")
+	}
+
+	// A machine where the agent's own install put the binary: an upgrade
+	// keeps that, so uninstall still removes it.
+	r2 := newRig(t, "linux")
+	r2.install(t, "/var/lib/localdns-agent")
+	r2.install(t, "/var/lib/localdns-agent")
+	m, _ = readManifest(filepath.Join(r2.root, "var/lib/localdns-agent", ManifestFile))
+	if !m.BinaryInstalled {
+		t.Error("upgrade forgot that install copied the binary")
+	}
+}
+
 func TestUninstallLeavesForeignServiceFile(t *testing.T) {
 	r := newRig(t, "linux")
 	os.MkdirAll(filepath.Join(r.root, "etc/systemd/system"), 0o755)

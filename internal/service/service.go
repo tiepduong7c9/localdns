@@ -224,11 +224,21 @@ func (e Env) Install(ctx context.Context, in Install) error {
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return err
 		}
+		// A binary that was there before the agent and that install did
+		// not put there (the main node's server binary, when an agent is
+		// upgraded on the main node) is replaced but stays foreign:
+		// uninstall must not delete the server's binary.
+		_, statErr := os.Stat(dst)
+		foreign := statErr == nil && !old.BinaryInstalled
 		if err := fsutil.WriteFileAtomic(dst, data, 0o755); err != nil {
 			return err
 		}
-		m.BinaryInstalled = true
-		e.say("installed %s", BinaryPath)
+		if foreign {
+			e.say("replaced %s (it was there before the agent; uninstall keeps it)", BinaryPath)
+		} else {
+			m.BinaryInstalled = true
+			e.say("installed %s", BinaryPath)
+		}
 	}
 
 	// Manifest before the service, so a failed start can still be uninstalled.
