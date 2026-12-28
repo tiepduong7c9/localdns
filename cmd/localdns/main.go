@@ -31,6 +31,9 @@ const usage = `localdns — stable names for the machines on your LAN
 Usage:
   localdns server [-config f] [-data-dir d] [-listen addr]   run the main node (foreground)
   localdns server token [--rotate]                           print / rotate the join token
+  localdns server join-command [--server-addr a] [--no-server]
+                                                             print the one-line agent install
+                                                             (curl … install.sh | sh) with the join token
   localdns agent [-config f] [-state-dir d] [-server addr]   run the agent (foreground); without a
         [-join-token t] [-name n] [-ip a] [-listen addr] [-mode m] [-v]   server it finds the main node by broadcast
   localdns agent --cleanup                                   undo every system DNS change (root)
@@ -85,6 +88,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "server":
 		if len(rest) > 0 && rest[0] == "token" {
 			err = cmdServerToken(rest[1:], stdout)
+		} else if len(rest) > 0 && rest[0] == "join-command" {
+			err = cmdServerJoinCommand(rest[1:], stdout)
 		} else {
 			err = cmdServer(rest, stderr)
 		}
@@ -246,16 +251,7 @@ func cmdServerToken(args []string, stdout io.Writer) error {
 	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
 	defer cancel()
 	if !*rotate {
-		// On the server host, read the file directly (works while the server is stopped).
-		if t, err := server.ReadTokenFile(filepath.Join(cfg.DataDir, server.JoinTokenFile), token.Join); err == nil {
-			fmt.Fprintln(stdout, t.String())
-			return nil
-		}
-		c, err := af.client()
-		if err != nil {
-			return err
-		}
-		tok, err := c.JoinToken(ctx)
+		tok, err := currentJoinToken(ctx, cfg, &af)
 		if err != nil {
 			return err
 		}
@@ -272,4 +268,17 @@ func cmdServerToken(args []string, stdout io.Writer) error {
 	}
 	fmt.Fprintln(stdout, tok)
 	return nil
+}
+
+// currentJoinToken reads the join token from the data dir on the server
+// host (works while the server is stopped), else asks the API.
+func currentJoinToken(ctx context.Context, cfg server.Config, af *adminFlags) (string, error) {
+	if t, err := server.ReadTokenFile(filepath.Join(cfg.DataDir, server.JoinTokenFile), token.Join); err == nil {
+		return t.String(), nil
+	}
+	c, err := af.client()
+	if err != nil {
+		return "", err
+	}
+	return c.JoinToken(ctx)
 }
