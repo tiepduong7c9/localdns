@@ -11,8 +11,10 @@ set -euo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 server_pid=""
+main_pid=""
 cleanup() {
 	if [ -n "$server_pid" ]; then kill "$server_pid" 2>/dev/null || true; fi
+	if [ -n "$main_pid" ]; then kill "$main_pid" 2>/dev/null || true; fi
 	rm -rf "$work"
 }
 trap cleanup EXIT
@@ -60,6 +62,13 @@ mkdir -p "$root/latest"
 cp -R "$root/download/v9.9.9" "$root/latest/download"
 
 token='ldj1-AAAA BBBB'"'"'x'
+
+# Defaults for every run: no terminal (questions impossible) and an agent
+# already installed (no arguments = upgrade). Tests override them.
+export LOCALDNS_TTY="$work/no-tty"
+export LOCALDNS_AGENT_CONF="$work/agent.conf"
+touch "$LOCALDNS_AGENT_CONF"
+none_conf="$work/none/agent.conf"
 shells=(sh)
 command -v dash >/dev/null && shells+=(dash)
 command -v bash >/dev/null && shells+=(bash)
@@ -112,12 +121,126 @@ for shell in "${shells[@]}"; do
 	echo "ok"
 done
 
-echo "== no-argument upgrade without an installed agent stops before downloading"
-if out="$(LOCALDNS_BASE_URL="file://$work/nowhere" LOCALDNS_AGENT_CONF="$work/none/agent.conf" sh -s <"$repo/install.sh" 2>&1)"; then
-	fail "no-arg run without agent.conf succeeded"
+# ---- interactive runs: answers come from a file (LOCALDNS_TTY) ----
+
+# A well-formed join token that no server knows.
+fake_tok="ldj1-$(printf 'a%.0s' $(seq 52))-$(printf 'b%.0s' $(seq 26))"
+# ask NAME ANSWERS… : write the answers file for one run.
+answers() {
+	local f="$work/answers-$1"
+	shift
+	printf '%s\n' "$@" >"$f"
+	echo "$f"
+}
+# irun ANSWERS-FILE ARGS…: a fresh machine, answers from the file.
+irun() {
+	local f="$1"
+	shift
+	LOCALDNS_TTY="$f" LOCALDNS_AGENT_CONF="$none_conf" LOCALDNS_BASE_URL="file://$root" \
+		LOCALDNS_HOSTNAME="Tiep's MacBook_Pro.local" sh -s -- --dry-run "$@" <"$repo/install.sh" 2>&1
+}
+expect() { grep -qF -- "$1" <<<"$out" || fail "$2: missing \"$1\" in:
+$out"; }
+reject() { if grep -qF -- "$1" <<<"$out"; then fail "$2: unexpected \"$1\" in:
+$out"; fi; }
+
+echo "== interactive: bad token re-asked, address typed, default name"
+out="$(irun "$(answers a1 'nope' "'$fake_tok'" '192.168.1.220' '')")" || fail "a1: $out"
+echo "$out"
+expect "That is not a join token" a1
+expect "Name for this machine [tieps-macbook-pro]:" a1
+expect "installing the agent v9.9.9 as tieps-macbook-pro, main node 192.168.1.220" a1
+expect "would run as root: localdns install --join-token $fake_tok --server 192.168.1.220" a1
+reject "--name" a1
+
+echo "== interactive: names re-asked until valid"
+out="$(irun "$(answers a2 "$fake_tok" '10.0.0.5:7053' 'localhost' 'my.box' '-x' 'b@d' 'My-Box')")" || fail "a2: $out"
+echo "$out"
+expect '"localhost" is reserved' a2
+expect "use one label without dots (e.g. my, not my.box)" a2
+expect "must not start or end with '-'" a2
+expect "only letters, digits and '-' are allowed" a2
+expect "would run as root: localdns install --join-token $fake_tok --server 10.0.0.5:7053 --name my-box" a2
+
+echo "== interactive: bad address re-asked"
+out="$(irun "$(answers a3 "$fake_tok" 'http://x' '192.168.1.220' 'box')")" || fail "a3: $out"
+expect "Enter an IP address or host name" a3
+expect "--server 192.168.1.220 --name box" a3
+
+echo "== interactive: discovery finds nothing → ask for the IP"
+out="$(LOCALDNS_DISCOVER_ARGS="--target 127.0.0.1:9 --wait 300ms" irun "$(answers a4 "$fake_tok" '' '192.168.1.9' '')")" || fail "a4: $out"
+echo "$out"
+expect "looking for the main node on the LAN" a4
+expect "no main node answered" a4
+expect "firewalld on Fedora/RHEL" a4
+expect "Main node IP address [blank = install anyway; the agent keeps searching]:" a4
+expect "--join-token $fake_tok --server 192.168.1.9" a4
+out="$(LOCALDNS_DISCOVER_ARGS="--target 127.0.0.1:9 --wait 300ms" irun "$(answers a5 "$fake_tok" '' '' '')")" || fail "a5: $out"
+expect "main node not found yet (the agent keeps searching by broadcast)" a5
+expect "would run as root: localdns install --join-token $fake_tok" a5
+reject "--server" a5
+
+echo "== interactive: discovery finds a real main node on loopback"
+bin="$work/build/localdns_9.9.9_${os}_${arch}/localdns"
+data="$work/main-node"
+mkdir -p "$data"
+api_port=17953
+disc_port=17954
+printf 'listen = "127.0.0.1:%s"\ndiscovery = "127.0.0.1:%s"\nregister_self = false\n' "$api_port" "$disc_port" >"$data/server.conf"
+"$bin" server --data-dir "$data" >"$work/main-node.log" 2>&1 &
+main_pid=$!
+for _ in $(seq 50); do
+	[ -s "$data/join.token" ] && break
+	sleep 0.1
+done
+real_tok="$("$bin" server token --data-dir "$data")" || fail "server token: $(cat "$work/main-node.log")"
+out="$(LOCALDNS_DISCOVER_ARGS="--target 127.0.0.1:$disc_port --wait 500ms" irun "$(answers a6 "$real_tok" '' 'lab')")" || fail "a6: $out"
+echo "$out"
+expect "found the main node at 127.0.0.1:$api_port (certificate matches the token)" a6
+expect "would run as root: localdns install --join-token $real_tok --name lab" a6
+reject "--server" a6
+out="$(LOCALDNS_DISCOVER_ARGS="--target 127.0.0.1:$disc_port --wait 500ms" irun "$(answers a7 "$fake_tok" '' '' '')")" || fail "a7: $out"
+expect "its certificate does not match this join token" a7
+kill "$main_pid" 2>/dev/null || true
+wait "$main_pid" 2>/dev/null || true
+main_pid=""
+
+echo "== flags and environment skip their questions"
+out="$(irun "$(answers a8 '')" --join-token "$fake_tok" --server 192.168.1.220)" || fail "a8: $out"
+expect "Name for this machine [tieps-macbook-pro]:" a8
+reject "Join token" a8
+reject "Main node address" a8
+: >"$work/empty"
+out="$(LOCALDNS_TOKEN="$fake_tok" LOCALDNS_SERVER=192.168.1.220 LOCALDNS_NAME=envbox irun "$work/empty")" || fail "a9: $out"
+expect "would run as root: localdns install --join-token $fake_tok --server 192.168.1.220 --name envbox" a9
+out="$(irun "$work/empty" --yes --join-token "$fake_tok")" || fail "a10: $out"
+expect "as tieps-macbook-pro (from the hostname), main node found by broadcast" a10
+
+echo "== end of input while asking"
+if out="$(irun "$work/empty")"; then fail "empty answers succeeded: $out"; fi
+expect "no answer (end of input)" a11
+
+echo "== no terminal and no token: error with the non-interactive form, before downloading"
+if out="$(LOCALDNS_BASE_URL="file://$work/nowhere" LOCALDNS_AGENT_CONF="$none_conf" sh -s <"$repo/install.sh" 2>&1)"; then
+	fail "no tty, no token succeeded"
 fi
 echo "$out"
-grep -q "no agent is installed here" <<<"$out" || fail "no-arg message: $out"
+expect "a join token is needed and there is no terminal to ask for it" a12
+expect "curl -fsSL https://get.tiepduong.dev/localdns | sh -s -- --join-token 'ldj1-…'" a12
+reject "fetching" a12
+
+echo "== upgrade prompt on an installed machine"
+out="$(LOCALDNS_TTY="$(answers u1 'n')" LOCALDNS_BASE_URL="file://$root" sh -s -- --dry-run <"$repo/install.sh" 2>&1)" || fail "u1: $out"
+expect "Upgrade localdns to v9.9.9 (keeps settings)? [Y/n]" u1
+expect "nothing changed" u1
+reject "would run" u1
+out="$(LOCALDNS_TTY="$(answers u2 '')" LOCALDNS_BASE_URL="file://$root" sh -s -- --dry-run <"$repo/install.sh" 2>&1)" || fail "u2: $out"
+expect "upgrading the agent to v9.9.9" u2
+expect "would run as root: localdns install" u2
+out="$(LOCALDNS_BASE_URL="file://$root" sh -s -- --dry-run <"$repo/install.sh" 2>&1)" || fail "u3: $out"
+reject "Upgrade localdns" u3
+expect "upgrading the agent to v9.9.9" u3
+echo "ok"
 
 echo "== checksum mismatch"
 bad="$work/bad"
