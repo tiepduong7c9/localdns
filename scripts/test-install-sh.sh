@@ -105,6 +105,16 @@ for shell in "${shells[@]}"; do
 	echo "== $shell: stamped release script installs its own version"
 	out="$(LOCALDNS_BASE_URL="file://$root" run "$shell" "$root/download/v9.9.8/install.sh" --dry-run 2>&1)" || fail "$out"
 	grep -q "downloaded localdns v9.9.8" <<<"$out" || fail "$shell: stamped version ignored: $out"
+	if grep -q "note: this is the" <<<"$out"; then fail "$shell: note for the script's own version: $out"; fi
+
+	echo "== $shell: a stamped script asked for another release points at that release's script"
+	out="$(LOCALDNS_BASE_URL="file://$root" LOCALDNS_VERSION=v9.9.9 run "$shell" "$root/download/v9.9.8/install.sh" --dry-run 2>&1)" || fail "$out"
+	grep -q "downloaded localdns v9.9.9" <<<"$out" || fail "$shell: LOCALDNS_VERSION ignored: $out"
+	grep -qF "note: this is the v9.9.8 install script; for the prompts of v9.9.9 use file://$root/download/v9.9.9/install.sh" <<<"$out" ||
+		fail "$shell: no note about the other release's script: $out"
+	out="$(LOCALDNS_BASE_URL="file://$root" run "$shell" "$root/download/v9.9.8/install.sh" --version latest --dry-run 2>&1)" || fail "$out"
+	grep -qF "note: this is the v9.9.8 install script; for the newest prompts use file://$root/latest/download/install.sh" <<<"$out" ||
+		fail "$shell: no note for latest: $out"
 
 	echo "== $shell: errors"
 	if out="$(LOCALDNS_BASE_URL="file://$root" run "$shell" "$repo/install.sh" --version v1.0.0 --dry-run 2>&1)"; then

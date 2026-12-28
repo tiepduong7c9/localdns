@@ -23,7 +23,10 @@
 #
 # Script options:
 #   --version vX.Y.Z   install this release (env LOCALDNS_VERSION; default:
-#                      the release this script came from, else the latest)
+#                      the release this script came from, else the latest).
+#                      It picks the binary only: the questions are this
+#                      script's. To test a pre-release, run that release's
+#                      own script: <releases>/download/<tag>/install.sh
 #   --yes, -y          ask nothing; use the defaults
 #   --dry-run          download, verify and ask, then print the install
 #                      command instead of running it (env LOCALDNS_DRY_RUN=1)
@@ -265,6 +268,15 @@ tmp=$(mktemp -d 2>/dev/null || mktemp -d -t localdns)
 [ -d "$tmp" ] || die "could not create a temporary directory"
 
 say "localdns: fetching $version for $os/$arch from $url"
+# --version / LOCALDNS_VERSION picks the binary only; the questions are this
+# script's. Point at the chosen release's own script (pre-release tests).
+if [ "$default_version" != latest ] && [ "$version" != "$default_version" ]; then
+	if [ "$version" = latest ]; then
+		say "localdns: note: this is the $default_version install script; for the newest prompts use $base_url/latest/download/install.sh"
+	else
+		say "localdns: note: this is the $default_version install script; for the prompts of $version use $base_url/download/$version/install.sh"
+	fi
+fi
 fetch "$url/SHA256SUMS" "$tmp/SHA256SUMS"
 
 # The tarball name carries the version: localdns_0.2.0_linux_amd64.tar.gz.

@@ -1,7 +1,16 @@
 # Real-LAN test: join by approval (before the release)
 
-Join by approval (DESIGN.md §18) is not released yet, so `curl … | sh`
-still installs v0.3.0. This test uses binaries built from the branch: the
+Join by approval (DESIGN.md §18) is not released yet, so
+`curl -fsSL https://get.tiepduong.dev/localdns | sh` still runs the v0.3.0
+script (no approval question), even with `LOCALDNS_VERSION` set: that
+variable picks the binary only. To test a pre-release through install.sh,
+run that release's own script:
+
+```sh
+curl -fsSL https://github.com/tiepduong7c9/localdns/releases/download/v0.4.0-rc.1/install.sh | sh
+```
+
+This test uses binaries built from the branch instead: the
 main node in the Proxmox LXC (192.168.1.220) gets the new server, and a test
 machine (here the Fedora VM `fedora-vm`, Linux amd64) joins without a token.
 Nothing on this Mac changes.

@@ -98,7 +98,16 @@ less install.sh
 sh install.sh
 ```
 
-`--version v0.2.0` installs a given release, `--yes` asks nothing and uses
+`--version v0.2.0` (or `LOCALDNS_VERSION`) installs a given release's
+binary, but the questions come from the script you ran: the short address
+runs the latest release's script. To test a pre-release, run that release's
+own script, e.g.
+
+```
+curl -fsSL https://github.com/tiepduong7c9/localdns/releases/download/v0.4.0-rc.1/install.sh | sh
+```
+
+(install.sh prints a note pointing there when the versions differ). `--yes` asks nothing and uses
 the defaults, `--approve` joins by approval without asking for a token (it
 still needs a terminal for the confirmation), `--dry-run` downloads, checks and asks, then prints the install
 command without running it. Join by approval needs a v0.4.0 or later main
