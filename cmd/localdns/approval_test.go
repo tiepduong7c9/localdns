@@ -350,7 +350,9 @@ func TestCLIJoin(t *testing.T) {
 	state := t.TempDir()
 	var out syncBuffer
 	errc := make(chan error, 1)
-	go func() { errc <- cmdJoin([]string{"--state-dir", state, "--server", addr, "--ip", "192.168.1.63"}, &out) }()
+	go func() {
+		errc <- cmdJoin([]string{"--state-dir", state, "--server", addr, "--ip", "192.168.1.63"}, &out)
+	}()
 	codes := waitPending(t, adminFor(t, addr, dir), 1)
 	if _, err := adminFor(t, addr, dir).ApproveJoin(testCtx(t), codes[0], "joined"); err != nil {
 		t.Fatal(err)
