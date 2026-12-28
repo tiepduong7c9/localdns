@@ -19,14 +19,19 @@ import (
 // releasesURL is where install.sh and the release tarballs are published.
 const releasesURL = "https://github.com/tiepduong7c9/localdns/releases"
 
+// installURL is the project's short install address; it redirects to
+// releasesURL + "/latest/download/install.sh".
+const installURL = "https://get.tiepduong.dev/localdns"
+
 // lanIP finds this machine's LAN address (a seam for tests).
 var lanIP = netutil.LANIP
 
 // releaseTag matches the tags the release workflow publishes.
 var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 
-// cmdServerJoinCommand is `localdns server join-command`: print the
-// one-line agent install with the join token and this main node's address.
+// cmdServerJoinCommand is `localdns server join-command`: print the short
+// interactive agent install with the join token to paste, and the full
+// non-interactive command for scripts.
 func cmdServerJoinCommand(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("server join-command", flag.ContinueOnError)
 	configPath := fs.String("config", "", "server config file")
@@ -69,14 +74,25 @@ func cmdServerJoinCommand(args []string, stdout io.Writer) error {
 			return fmt.Errorf("%w\npass --server-addr <LAN IP> or --no-server", err)
 		}
 	}
-	fmt.Fprintln(stdout, joinCommand(version, tok, addr))
+	printJoinCommand(stdout, version, tok, addr)
 	return nil
 }
 
-// joinCommand builds the one-liner. A release build pins its own version;
-// anything else (dev builds) installs the latest release.
+// printJoinCommand writes the short interactive form first, then the
+// non-interactive one.
+func printJoinCommand(w io.Writer, ver, tok, addr string) {
+	fmt.Fprintf(w, "On the new machine (macOS or Linux), run:\n\n  curl -fsSL %s | sh\n\n", installURL)
+	fmt.Fprintf(w, "and paste this join token when asked:\n\n  %s\n\n", tok)
+	if addr != "" {
+		fmt.Fprintf(w, "Main node address, if it is not found automatically: %s\n\n", addr)
+	}
+	fmt.Fprintf(w, "Non-interactive (scripts):\n\n  %s\n", joinCommand(ver, tok, addr))
+}
+
+// joinCommand builds the non-interactive one-liner. A release build pins
+// its own version; anything else (dev builds) installs the latest release.
 func joinCommand(ver, tok, addr string) string {
-	url := releasesURL + "/latest/download/install.sh"
+	url := installURL
 	if releaseTag.MatchString(ver) {
 		url = releasesURL + "/download/" + ver + "/install.sh"
 	}

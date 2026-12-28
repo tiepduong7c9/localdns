@@ -32,8 +32,8 @@ Usage:
   localdns server [-config f] [-data-dir d] [-listen addr]   run the main node (foreground)
   localdns server token [--rotate]                           print / rotate the join token
   localdns server join-command [--server-addr a] [--no-server]
-                                                             print the one-line agent install
-                                                             (curl … install.sh | sh) with the join token
+                                                             print the agent install command
+                                                             (curl … | sh) and the join token to paste
   localdns agent [-config f] [-state-dir d] [-server addr]   run the agent (foreground); without a
         [-join-token t] [-name n] [-ip a] [-listen addr] [-mode m] [-v]   server it finds the main node by broadcast
   localdns agent --cleanup                                   undo every system DNS change (root)

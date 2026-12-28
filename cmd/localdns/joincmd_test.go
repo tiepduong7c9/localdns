@@ -17,8 +17,8 @@ func TestJoinCommandText(t *testing.T) {
 	for _, tc := range []struct{ ver, addr, want string }{
 		{"v0.3.0", "192.168.1.220", "curl -fsSL https://github.com/tiepduong7c9/localdns/releases/download/v0.3.0/install.sh | sh -s -- --join-token ldj1-abc_DEF --server 192.168.1.220"},
 		{"v1.2.3-rc.1", "", "curl -fsSL https://github.com/tiepduong7c9/localdns/releases/download/v1.2.3-rc.1/install.sh | sh -s -- --join-token ldj1-abc_DEF"},
-		{"dev", "10.0.0.5:9000", "curl -fsSL https://github.com/tiepduong7c9/localdns/releases/latest/download/install.sh | sh -s -- --join-token ldj1-abc_DEF --server 10.0.0.5:9000"},
-		{"v1.2", "", "curl -fsSL https://github.com/tiepduong7c9/localdns/releases/latest/download/install.sh | sh -s -- --join-token ldj1-abc_DEF"},
+		{"dev", "10.0.0.5:9000", "curl -fsSL https://get.tiepduong.dev/localdns | sh -s -- --join-token ldj1-abc_DEF --server 10.0.0.5:9000"},
+		{"v1.2", "", "curl -fsSL https://get.tiepduong.dev/localdns | sh -s -- --join-token ldj1-abc_DEF"},
 	} {
 		if got := joinCommand(tc.ver, tok, tc.addr); got != tc.want {
 			t.Errorf("joinCommand(%q, %q):\n got %s\nwant %s", tc.ver, tc.addr, got, tc.want)
@@ -76,24 +76,29 @@ func TestCLIServerJoinCommand(t *testing.T) {
 	version = "v0.3.0"
 
 	out, errOut, code := runCLI(t, "server", "join-command", "--data-dir", dir)
-	wantLine := "curl -fsSL https://github.com/tiepduong7c9/localdns/releases/download/v0.3.0/install.sh | sh -s -- --join-token " + shellQuote(want) + " --server 192.168.1.220\n"
-	if code != 0 || out != wantLine {
-		t.Errorf("join-command: code %d err %q\n got %q\nwant %q", code, errOut, out, wantLine)
+	wantOut := "On the new machine (macOS or Linux), run:\n\n" +
+		"  curl -fsSL https://get.tiepduong.dev/localdns | sh\n\n" +
+		"and paste this join token when asked:\n\n  " + want + "\n\n" +
+		"Main node address, if it is not found automatically: 192.168.1.220\n\n" +
+		"Non-interactive (scripts):\n\n" +
+		"  curl -fsSL https://github.com/tiepduong7c9/localdns/releases/download/v0.3.0/install.sh | sh -s -- --join-token " + shellQuote(want) + " --server 192.168.1.220\n"
+	if code != 0 || out != wantOut {
+		t.Errorf("join-command: code %d err %q\n got %q\nwant %q", code, errOut, out, wantOut)
 	}
 
 	out, _, code = runCLI(t, "server", "join-command", "--data-dir", dir, "--server-addr", "dns.lan:7053")
-	if code != 0 || !strings.HasSuffix(out, " --server dns.lan:7053\n") {
+	if code != 0 || !strings.HasSuffix(out, " --server dns.lan:7053\n") || !strings.Contains(out, "automatically: dns.lan:7053\n") {
 		t.Errorf("--server-addr: code %d out %q", code, out)
 	}
 	out, _, code = runCLI(t, "server", "join-command", "--data-dir", dir, "--no-server")
-	if code != 0 || strings.Contains(out, "--server") || !strings.HasSuffix(out, shellQuote(want)+"\n") {
+	if code != 0 || strings.Contains(out, "--server") || strings.Contains(out, "Main node address") || !strings.HasSuffix(out, shellQuote(want)+"\n") {
 		t.Errorf("--no-server: code %d out %q", code, out)
 	}
 
 	version = "dev"
 	out, _, _ = runCLI(t, "server", "join-command", "--data-dir", dir)
-	if !strings.Contains(out, "/releases/latest/download/install.sh") {
-		t.Errorf("dev build should use latest: %q", out)
+	if strings.Contains(out, "github.com") || strings.Count(out, "https://get.tiepduong.dev/localdns |") != 2 {
+		t.Errorf("dev build should use the short URL in both forms: %q", out)
 	}
 
 	for _, args := range [][]string{
@@ -105,5 +110,17 @@ func TestCLIServerJoinCommand(t *testing.T) {
 		if _, _, code := runCLI(t, append([]string{"server", "join-command", "--data-dir", dir}, args...)...); code != 2 {
 			t.Errorf("%v: code %d, want 2", args, code)
 		}
+	}
+}
+
+// install.sh prints the short address in its messages; it must stay the
+// same as installURL.
+func TestInstallScriptShortURL(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "install.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "\nshort_url=\""+installURL+"\"\n") {
+		t.Errorf("install.sh short_url differs from installURL %q", installURL)
 	}
 }
