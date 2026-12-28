@@ -46,8 +46,16 @@ sudo localdns pending
 sudo localdns approve 482913
 ```
 
-The new machine prints `Approved as fedora-vm.lan. Installing…` and
-finishes. `sudo localdns deny 482913` refuses a request; requests expire
+The new machine then asks:
+
+```text
+Approved by the main node. Did you approve code 482-913 on your main node? [y/N]
+```
+
+Answer `y` only if you just approved that code; it prints
+`Approved as fedora-vm.lan. Installing…` and finishes. Any other answer
+installs nothing, pins nothing, and shows the certificate fingerprint of
+whatever it talked to (it may have been a fake main node). `sudo localdns deny 482913` refuses a request; requests expire
 after 10 minutes; Ctrl-C on the new machine withdraws it and installs
 nothing. Approve only the code the new machine shows: if `approve` says no
 request with that code is waiting, the new machine is talking to something
@@ -91,8 +99,8 @@ sh install.sh
 ```
 
 `--version v0.2.0` installs a given release, `--yes` asks nothing and uses
-the defaults, `--approve` joins by approval without a terminal (the code is
-printed), `--dry-run` downloads, checks and asks, then prints the install
+the defaults, `--approve` joins by approval without asking for a token (it
+still needs a terminal for the confirmation), `--dry-run` downloads, checks and asks, then prints the install
 command without running it. Join by approval needs a v0.4.0 or later main
 node; `approval_join = false` in `server.conf` turns it off. Windows is not
 supported yet.
@@ -184,7 +192,8 @@ Docker image.
 
 The quickest way is `curl -fsSL https://get.tiepduong.dev/localdns | sh`
 ("Quick install" above). By hand, either run `sudo ./localdns install` and
-approve the code it shows on the main node (`localdns approve <code>`), or
+approve the code it shows on the main node (`localdns approve <code>`) and
+answer `y` on the machine, or
 get the join token with `localdns server token` on the main node, then:
 
 ```

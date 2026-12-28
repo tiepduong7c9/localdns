@@ -223,7 +223,9 @@ localdns approve 482913
 
 `pending` lists the code with the machine's name, hostname, OS and address;
 approve only the code the new machine shows (`--name other-name` picks
-another name, `localdns deny 482913` refuses it). Requests expire after 10
+another name, `localdns deny 482913` refuses it). Then answer `y` on the new
+machine when it asks whether you approved that code; any other answer
+installs nothing. Requests expire after 10
 minutes. The server log has a line for every request, approval and denial:
 
 ```sh

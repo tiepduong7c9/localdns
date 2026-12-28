@@ -32,8 +32,8 @@ localdns status
 
 ## 3. Join the test machine without a token
 
-On the Fedora VM, if it already runs an agent, remove it first (it then
-leaves the main node):
+On the Fedora VM, in a terminal, if it already runs an agent, remove it
+first (it then leaves the main node):
 
 ```sh
 sudo localdns uninstall --purge
@@ -46,8 +46,15 @@ chmod 755 /tmp/localdns
 sudo /tmp/localdns install --server 192.168.1.220 --name fedora-vm
 ```
 
-Expected: `Waiting for approval on the main node. Code: ddd-ddd` and the
-two commands to run on the main node. Leave it waiting.
+Expected:
+
+```text
+Waiting for approval on the main node. Code: ddd-ddd
+
+  Approve it on the main node with: localdns approve dddddd — then answer y here.
+```
+
+Leave it waiting.
 
 ## 4. Approve it on the main node (in the container)
 
@@ -64,10 +71,20 @@ localdns approve 123456
 ```
 
 Expected on the main node: `Approved 123-456: fedora-vm.lan → <VM IP>` and
-the certificate fingerprint. On the VM: `Approved as fedora-vm.lan.
-Installing…`, the same fingerprint, then the normal install output.
+the certificate fingerprint.
 
-## 5. Checks on the VM
+## 5. Confirm on the VM
+
+The VM now asks:
+
+```text
+Approved by the main node. Did you approve code 123-456 on your main node? [y/N]
+```
+
+Type `y` and Enter. Expected: `Approved as fedora-vm.lan. Installing…`,
+the same fingerprint as on the main node, then the normal install output.
+
+## 6. Checks on the VM
 
 ```sh
 localdns status
@@ -88,15 +105,34 @@ sleep 3
 localdns status
 ```
 
-## 6. Deny, cancel, discovery
+## 7. Answer n: nothing is installed
 
-On the VM, remove the agent and ask again, this time by broadcast (leave
-out `--server`; on Fedora, firewalld may drop the answer: then this step
-fails with a hint, which is fine, and you can skip to the deny part with
-`--server 192.168.1.220`):
+On the VM:
 
 ```sh
 sudo localdns uninstall --purge
+sudo /tmp/localdns install --server 192.168.1.220 --name fedora-vm
+```
+
+Approve the code in the container as in step 4, then answer `n` on the VM.
+
+Expected on the VM: `Not confirmed: nothing was pinned, saved or
+installed.`, a warning naming the address and certificate fingerprint it
+talked to, and `localdns status` finds no agent. In the container:
+
+```sh
+localdns nodes ls
+```
+
+`fedora-vm` is not listed (the VM removed the record again).
+
+## 8. Deny, cancel, discovery
+
+On the VM, ask again, this time by broadcast (leave out `--server`; on
+Fedora, firewalld may drop the answer: then this step fails with a hint,
+which is fine, and you can do the deny part with `--server 192.168.1.220`):
+
+```sh
 sudo /tmp/localdns install --name fedora-vm
 ```
 
@@ -119,17 +155,17 @@ sudo /tmp/localdns install --server 192.168.1.220 --name fedora-vm
 Expected: `cancelled: the join request was withdrawn; nothing was
 installed`, and `localdns pending` in the container lists nothing.
 
-## 7. The main node's record of it (in the container)
+## 9. The main node's record of it (in the container)
 
 ```sh
 localdns status
 journalctl -u localdns-server --since "30 min ago" | grep 'join request'
 ```
 
-Expected: `recent joins` with the approval and the denial, and log lines
+Expected: `recent joins` with the approvals and the denial, and log lines
 for every request, reveal (with its code), approval, denial and withdrawal.
 
-## 8. Back to normal
+## 10. Back to normal
 
-Install the VM's agent again as you prefer (approval as in step 3, or the
-join token), and later upgrade both machines from the release once it is out.
+Install the VM's agent again as you prefer (steps 3 to 5, or the join
+token), and later upgrade both machines from the release once it is out.

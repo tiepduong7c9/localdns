@@ -1240,9 +1240,11 @@ new node:  curl -fsSL https://get.tiepduong.dev/localdns | sh
            Name for this machine [fedora-vm]:
            …sudo password…
            Waiting for approval on the main node. Code: 482-913
+           Approve it on the main node with: localdns approve 482913 — then answer y here.
 main node: localdns pending
            localdns approve 482913 [--name other-name]     (or: localdns deny 482913)
-new node:  Approved as fedora-vm.lan. Installing…
+new node:  Approved by the main node. Did you approve code 482-913 on your main node? [y/N] y
+           Approved as fedora-vm.lan. Installing…
 ```
 
 ### 18.1 What the join token provided, and how approval replaces it
@@ -1293,7 +1295,9 @@ code_A over cert; show "Code: ddd-ddd"
 GET /v1/join/status?wait=30 (Bearer id)  … long-poll …  admin: localdns approve <code_S> [--name n]
                                                         register the node (new node key), state → approved
                     ← {state: approved, register: {node_key, name, fqdn, …}}
-save node key + pinned_fp = first 16 bytes of H(cert) in agent.json; install the service
+ask on the terminal: "Did you approve code ddd-ddd on your main node? [y/N]"
+  not y/yes → DELETE /v1/nodes/self with that key (best effort), pin and save nothing, warn, stop
+  y/yes     → save node key + pinned_fp = first 16 bytes of H(cert) in agent.json; install the service
 ```
 
 The code is `uint32(first 4 bytes of T) mod 10^6`, zero-padded to 6 digits, where
@@ -1334,20 +1338,24 @@ expires, and the existing node's name if the node ID is already registered),
   the real main node has no request with that code, so the admin's
   `localdns approve <code>` fails with: *no join request with code … is
   waiting here. If a new machine shows this code, it is NOT talking to this
-  main node: cancel it there.* Residual risk: the fake server can itself
-  answer "approved" and give the agent a key of its own; the agent then pins
-  the fake certificate and takes its names from the attacker. The user sees
-  "Approved" although nobody approved anything on the real main node (or
-  sees it before they approved), and the real main node never lists the
-  machine. Mitigations: the install prints the fingerprint it pinned and
-  `localdns approve` prints the main node's (also in `localdns status`), so
-  the two can be compared; the agent trusts nothing before an approval; the attacker gains only what a LAN
-  attacker can already do to plain DNS on that machine for `.lan` names
-  (DNS answers are unauthenticated by design, §5). A token join, or
-  `--server` with the main node's address, avoids discovery replies
-  entirely. This is the same limit as Bluetooth numeric comparison when only
-  one side confirms; an optional "confirm on the new machine too" step is a
-  possible follow-up.
+  main node: cancel it there.* The fake server can also answer "approved"
+  itself, at once or after a delay, with a key of its own. That is why the
+  agent trusts an approval only after the user confirms it **on the new
+  machine**: *Approved by the main node. Did you approve code 482-913 on your
+  main node? [y/N]*. Only `y`/`yes` continues; any other answer, end of input
+  or Ctrl-C pins nothing, saves nothing, installs nothing, removes the node
+  record with the key it was given (best effort; on a real main node this
+  undoes the approval), and prints that it may have been a fake main node,
+  with the address and certificate fingerprint it saw. The user approved
+  nothing on the real main node (the fake's code is not listed there), so the
+  honest answer is `n`. The confirmation is read from the terminal
+  (`/dev/tty`, since install.sh gives the root step `/dev/null` as stdin);
+  without a terminal there is no join by approval, before any request is
+  sent. Remaining risk: a user who answers `y` without having approved; the
+  waiting text says up front "approve it on the main node … then answer y
+  here", and `localdns approve` and the agent both print the fingerprint for
+  an extra comparison. This is Bluetooth numeric comparison with both sides
+  confirming.
 - **MITM relay** (agent ↔ attacker ↔ main node, the attacker terminating TLS
   with its own certificate). If it forwards nonces unchanged, the transcripts
   differ in the certificate hash, so the codes differ. If it runs its own
@@ -1418,9 +1426,12 @@ single main node answering, `join.Discover`; several main nodes are an error
 asking for `--server`), shows the code, waits up to the expiry (Ctrl-C
 withdraws the request and installs nothing), writes `agent.json` (node ID,
 node key, `pinned_fp`, the address used) and then installs the service with
-`join_token = ""` in `agent.conf`. It starts on its own only when stdin is a
-terminal; `--approve` forces it (install.sh runs the root step with stdin
-from `/dev/null`); with neither, no token is an error as before. Re-installs
+`join_token = ""` in `agent.conf`. Between the approval and saving it asks
+the confirmation question of §18.3 on `/dev/tty`; no terminal means no
+approval join (checked first). It starts on its own only when stdin is a
+terminal; `--approve` forces it when stdin is not (install.sh runs the root
+step with stdin from `/dev/null`) but still needs `/dev/tty`; with neither,
+no token is an error as before. Re-installs
 and upgrades of an approved node do not ask again. A token-less agent whose
 key the main node forgets (admin removed it) cannot register again; its
 status says to run the install again, and the cached map keeps answering.
@@ -1430,7 +1441,8 @@ rename the node).
 install.sh: the token question accepts a blank answer; then discovery runs
 with `localdns discover --any` (no token), the address is required if
 nothing (or several main nodes) answers, and the root step is
-`localdns install --approve …`. The code display, the wait and the saving of
+`localdns install --approve …` (install.sh refuses `--approve` when it has
+no terminal). The code display, the wait, the confirmation and the saving of
 the node key all happen inside that root process, so no credential passes
 through the script, a temp file or a command line; the cost is that the sudo
 password is asked before the code appears. `localdns join [--state-dir d]`
@@ -1456,7 +1468,14 @@ approve / deny / status output, `install --approve` end to end (code shown,
 nothing written before approval, `agent.conf` without token, an agent from
 the installed config syncs, re-install does not ask), Ctrl-C and denial
 leave nothing behind, discovery, no terminal and no token, `join`,
-`discover --any`. install.sh: blank token with typed / discovered / missing
+`discover --any`; the confirmation: any answer but y/yes (n, empty, "yep",
+end of input) saves nothing and removes the node again, YES continues, no
+terminal refuses before sending a request, and a fake main node (its own
+certificate, honest protocol) that approves instantly is rejected by an `n`:
+nothing pinned or saved, its certificate named in the warning, its key
+discarded. install.sh: blank token with typed / discovered / missing
 address, `--approve` without a terminal, a malformed token re-asked, and a
 real approval (`localdns join` against a loopback main node, approved with
-`localdns approve`).
+`localdns approve`, confirmed with y), and the same answered with n (no
+`agent.json`, the node gone from `nodes ls`); `--approve` without a terminal
+is refused.
