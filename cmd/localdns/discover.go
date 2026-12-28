@@ -59,6 +59,7 @@ func cmdDiscover(args []string, w io.Writer) error {
 	configPath := fs.String("config", agentConfigPath, "agent config to read the join token and discovery_port from")
 	port := fs.Int("port", 0, "server discovery port (default: discovery_port from agent.conf, else 7054)")
 	wait := fs.Duration("wait", 3*time.Second, "how long to listen for answers")
+	anyNode := fs.Bool("any", false, "ignore join tokens: list every main node and choose it if exactly one answered (join by approval: the code confirms it)")
 	var targets addrList
 	fs.Var(&targets, "target", "send to this ip[:port] instead of broadcasting (repeatable)")
 	pos, err := parseArgs(fs, args)
@@ -89,6 +90,9 @@ func cmdDiscover(args []string, w io.Writer) error {
 	prober := discovery.Prober{Port: uint16(p), Targets: targets, Tries: 3, Interval: *wait / 4, Wait: *wait / 2}
 
 	tok, from := discoverJoinToken(*joinToken, *configPath)
+	if *anyNode {
+		tok = ""
+	}
 	var fp []byte
 	if tok != "" {
 		jt, err := token.Parse(tok, token.Join)
@@ -107,12 +111,28 @@ func cmdDiscover(args []string, w io.Writer) error {
 		res, runErr = l.Run(ctx)
 	} else {
 		res.Round, runErr = prober.Probe(ctx, nil, 0)
+		fps := map[string]bool{}
 		for _, a := range res.Round.Answers {
 			res.Candidates = append(res.Candidates, discovery.Candidate{Answer: a})
+			fps[a.Reply.FP] = true
+		}
+		if *anyNode && len(fps) == 1 && runErr == nil {
+			// One main node (one certificate): the lowest address, like join.Discover.
+			chosen := res.Candidates[0].Reply.API
+			for _, c := range res.Candidates[1:] {
+				x, _ := netip.ParseAddrPort(c.Reply.API)
+				if y, _ := netip.ParseAddrPort(chosen); x.Compare(y) < 0 {
+					chosen = c.Reply.API
+				}
+			}
+			res.Chosen = chosen
 		}
 	}
 	if runErr != nil && !errors.Is(runErr, discovery.ErrNotFound) {
 		return runErr
+	}
+	if *anyNode {
+		from = "--any"
 	}
 	printRound(w, res, fp, from)
 	switch {
@@ -121,6 +141,8 @@ func cmdDiscover(args []string, w io.Writer) error {
 		return errors.New("no main node answered")
 	case fp != nil && res.Chosen == "":
 		return errors.New("answers came in, but none matches the join token and passes the TLS check")
+	case *anyNode && res.Chosen == "":
+		return errors.New("several main nodes answered; choose yours by address (--server)")
 	}
 	return nil
 }
@@ -144,6 +166,8 @@ func printRound(w io.Writer, res discovery.Result, fp []byte, tokenFrom string) 
 	}
 	if fp != nil {
 		fmt.Fprintf(w, "pinned:    %s (from %s)\n", token.FormatFingerprint(fp), tokenFrom)
+	} else if tokenFrom == "--any" {
+		fmt.Fprintln(w, "pinned:    - (--any: any main node; join by approval confirms it with a code)")
 	} else {
 		fmt.Fprintln(w, "pinned:    - (no join token: pass --join-token, set LOCALDNS_JOIN_TOKEN, or run with sudo to read agent.conf)")
 	}

@@ -118,6 +118,7 @@ func printServerStatus(ctx context.Context, w io.Writer, c *client.Client) error
 		fmt.Fprintf(tw, "discovery:\toff (agents need server = … in agent.conf)\n")
 	}
 	tw.Flush()
+	printJoinsStatus(w, st.Joins)
 	if len(st.Warnings) > 0 {
 		fmt.Fprintln(w, "warnings:")
 		for _, x := range st.Warnings {

@@ -240,6 +240,9 @@ func printAgentStatus(w io.Writer, st agent.Status, now time.Time) {
 		srv, conn = "not found yet", ""
 	}
 	fmt.Fprintf(tw, "main node:\t%s%s\n", srv, conn)
+	if st.Joined == agent.JoinedApproval {
+		fmt.Fprintf(tw, "joined:\tby approval (main node certificate pinned in %s)\n", agent.StateFile)
+	}
 	if d := st.Discovery; d != nil {
 		fmt.Fprintf(tw, "discovery:\t%s\n", discoveryLine(d, live, time.Now()))
 	}

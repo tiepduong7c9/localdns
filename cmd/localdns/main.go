@@ -37,10 +37,13 @@ Usage:
   localdns agent [-config f] [-state-dir d] [-server addr]   run the agent (foreground); without a
         [-join-token t] [-name n] [-ip a] [-listen addr] [-mode m] [-v]   server it finds the main node by broadcast
   localdns agent --cleanup                                   undo every system DNS change (root)
-  localdns install [agent] --join-token t [--server host[:port]] [--name n] [--mode m] [--ip a]
+  localdns install [agent] [--join-token t] [--server host[:port]] [--name n] [--mode m] [--ip a]
                                                              write agent.conf, install + start the
                                                              launchd/systemd service (root); without
-                                                             --server the agent discovers the main node
+                                                             --server the agent discovers the main node;
+                                                             without --join-token it shows a code to
+                                                             approve on the main node (--approve: even
+                                                             without a terminal)
   localdns uninstall [--purge]                               stop + remove the service and every DNS
                                                              change; --purge also deletes config/state (root)
 
@@ -57,6 +60,9 @@ Usage:
   localdns nodes ls                                          list registered nodes
   localdns nodes rename <id|name> <new-name>                 rename a node
   localdns nodes rm <id|name>                                remove a node (its key stops working)
+  localdns pending                                           list machines waiting to join by approval
+  localdns approve <code> [--name n]                         let the machine showing <code> join
+  localdns deny <code>                                       refuse a join request
   localdns version
 
 Admin commands talk to the main node's API. Options:
@@ -109,6 +115,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdNames(rest, stdout)
 	case "nodes":
 		err = cmdNodes(rest, stdout)
+	case "pending":
+		err = cmdPending(rest, stdout)
+	case "approve":
+		err = cmdApprove(rest, stdout)
+	case "deny":
+		err = cmdDeny(rest, stdout)
 	case "version", "-version", "--version":
 		fmt.Fprintln(stdout, "localdns", version)
 	case "help", "-h", "-help", "--help":

@@ -30,8 +30,8 @@ var lanIP = netutil.LANIP
 var releaseTag = regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$`)
 
 // cmdServerJoinCommand is `localdns server join-command`: print the short
-// interactive agent install with the join token to paste, and the full
-// non-interactive command for scripts.
+// interactive agent install (approve the new machine here, or paste the
+// join token), and the full non-interactive command for scripts.
 func cmdServerJoinCommand(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("server join-command", flag.ContinueOnError)
 	configPath := fs.String("config", "", "server config file")
@@ -74,17 +74,25 @@ func cmdServerJoinCommand(args []string, stdout io.Writer) error {
 			return fmt.Errorf("%w\npass --server-addr <LAN IP> or --no-server", err)
 		}
 	}
-	printJoinCommand(stdout, version, tok, addr)
+	printJoinCommand(stdout, version, tok, addr, cfg.ApprovalJoin)
 	return nil
 }
 
-// printJoinCommand writes the short interactive form first, then the
+// printJoinCommand writes the short interactive form first (join by
+// approval when it is on, else with the token to paste), then the
 // non-interactive one.
-func printJoinCommand(w io.Writer, ver, tok, addr string) {
+func printJoinCommand(w io.Writer, ver, tok, addr string, approval bool) {
 	fmt.Fprintf(w, "On the new machine (macOS or Linux), run:\n\n  curl -fsSL %s | sh\n\n", installURL)
-	fmt.Fprintf(w, "and paste this join token when asked:\n\n  %s\n\n", tok)
+	if approval {
+		fmt.Fprintf(w, "press Enter at the join token question, and approve it here with:\n\n  localdns pending\n  localdns approve <code>\n\n")
+	} else {
+		fmt.Fprintf(w, "and paste this join token when asked:\n\n  %s\n\n", tok)
+	}
 	if addr != "" {
 		fmt.Fprintf(w, "Main node address, if it is not found automatically: %s\n\n", addr)
+	}
+	if approval {
+		fmt.Fprintf(w, "Or paste this join token when asked (no approval needed):\n\n  %s\n\n", tok)
 	}
 	fmt.Fprintf(w, "Non-interactive (scripts):\n\n  %s\n", joinCommand(ver, tok, addr))
 }

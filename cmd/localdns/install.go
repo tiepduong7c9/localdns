@@ -90,7 +90,8 @@ func cmdInstall(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("install", flag.ContinueOnError)
 	configPath := fs.String("config", agentConfigPath, "agent config file to write")
 	srv := fs.String("server", "", "main node host[:port] (default: find it by UDP broadcast)")
-	joinToken := fs.String("join-token", "", "join token (from `localdns server token` on the main node)")
+	joinToken := fs.String("join-token", "", "join token (from `localdns server token` on the main node); without it, install asks the main node for approval")
+	approve := fs.Bool("approve", false, "join by approval even without a terminal on stdin: print a code to approve on the main node (localdns approve <code>)")
 	name := fs.String("name", "", "requested name (default: hostname)")
 	ip := fs.String("ip", "", "LAN IPv4 to register (default: auto-detect)")
 	mode := fs.String("mode", "", "OS integration: auto | resolver | hosts | off (default auto)")
@@ -104,9 +105,12 @@ func cmdInstall(args []string, stdout io.Writer) error {
 	case len(pos) == 1 && pos[0] == "server":
 		return usageError("install server: the main node runs in Docker (see README) or as `localdns server`; only the agent installs as a service in this version")
 	default:
-		return usageError("usage: localdns install [agent] --join-token ldj1-… [--server host[:port]]")
+		return usageError("usage: localdns install [agent] [--join-token ldj1-…] [--server host[:port]] [--name n]")
 	}
 	set := flagsSet(fs)
+	if *approve && set["join-token"] {
+		return usageError("install: use either --join-token or --approve")
+	}
 
 	// Build and validate the config before asking for root, so a typo is
 	// reported at once. An existing config is the base (re-install/upgrade).
@@ -132,8 +136,29 @@ func cmdInstall(args []string, stdout io.Writer) error {
 			return fmt.Errorf("config: %w", err)
 		}
 	}
+	if *approve {
+		cfg.JoinToken = "" // a token from an existing agent.conf is replaced by the approval
+	}
+	// Without a join token the node joins by approval (DESIGN.md §12),
+	// unless it already did (re-install, upgrade).
+	needApproval := false
+	if cfg.JoinToken == "" && !unreadable {
+		_, approved, _ := agent.Identity(cfg.StateDir) // unreadable as non-root: decided again as root
+		switch {
+		case *approve || (!approved && stdinIsTerminal()):
+			needApproval = true
+		case !approved && geteuid() == 0:
+			return errors.New("no join token, and no terminal to show an approval code on.\n" +
+				"Run it in a terminal (it shows a code to approve on the main node), pass --approve to print the code anyway,\n" +
+				"or pass --join-token (on the main node: localdns server join-command)")
+		}
+	}
 	if cfg.Server == "" && !unreadable {
-		fmt.Fprintf(stdout, "note: no --server given: the agent will find the main node by UDP broadcast (port %d),\n  accept it only if its certificate matches the join token, and remember the address.\n\n", cfg.DiscoveryPort)
+		if cfg.JoinToken == "" {
+			fmt.Fprintf(stdout, "note: no --server given: the main node is found by UDP broadcast (port %d); you confirm it\n  with the code shown below, and the agent remembers its address and certificate.\n\n", cfg.DiscoveryPort)
+		} else {
+			fmt.Fprintf(stdout, "note: no --server given: the agent will find the main node by UDP broadcast (port %d),\n  accept it only if its certificate matches the join token, and remember the address.\n\n", cfg.DiscoveryPort)
+		}
 	}
 	env := svcEnv(stdout)
 	in := service.Install{ConfigPath: *configPath, Config: []byte(agent.FormatConfig(cfg)), StateDir: cfg.StateDir}
@@ -150,8 +175,13 @@ func cmdInstall(args []string, stdout io.Writer) error {
 		return err
 	}
 
-	// Reachability check: a warning only (the agent retries forever).
-	if jt, err := token.Parse(cfg.JoinToken, token.Join); err == nil {
+	if needApproval {
+		// Before anything is installed: Ctrl-C or a denial leaves no trace.
+		if err := approveJoin(stdout, cfg); err != nil {
+			return err
+		}
+	} else if jt, err := token.Parse(cfg.JoinToken, token.Join); err == nil {
+		// Reachability check: a warning only (the agent retries forever).
 		checkMainNode(stdout, cfg, jt.Fingerprint)
 	}
 	fmt.Fprintln(stdout, "Installing the localdns agent:")

@@ -78,13 +78,25 @@ func TestCLIServerJoinCommand(t *testing.T) {
 	out, errOut, code := runCLI(t, "server", "join-command", "--data-dir", dir)
 	wantOut := "On the new machine (macOS or Linux), run:\n\n" +
 		"  curl -fsSL https://get.tiepduong.dev/localdns | sh\n\n" +
-		"and paste this join token when asked:\n\n  " + want + "\n\n" +
+		"press Enter at the join token question, and approve it here with:\n\n" +
+		"  localdns pending\n  localdns approve <code>\n\n" +
 		"Main node address, if it is not found automatically: 192.168.1.220\n\n" +
+		"Or paste this join token when asked (no approval needed):\n\n  " + want + "\n\n" +
 		"Non-interactive (scripts):\n\n" +
 		"  curl -fsSL https://github.com/tiepduong7c9/localdns/releases/download/v0.3.0/install.sh | sh -s -- --join-token " + shellQuote(want) + " --server 192.168.1.220\n"
 	if code != 0 || out != wantOut {
 		t.Errorf("join-command: code %d err %q\n got %q\nwant %q", code, errOut, out, wantOut)
 	}
+
+	// With approval joins off, the token is the interactive way.
+	if err := os.WriteFile(conf, []byte("self_ip = \"192.168.1.220\"\napproval_join = false\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, _, _ = runCLI(t, "server", "join-command", "--data-dir", dir)
+	if strings.Contains(out, "approve") || !strings.Contains(out, "and paste this join token when asked:\n\n  "+want+"\n") {
+		t.Errorf("approval off: %q", out)
+	}
+	os.WriteFile(conf, []byte("self_ip = \"192.168.1.220\"\n"), 0o644)
 
 	out, _, code = runCLI(t, "server", "join-command", "--data-dir", dir, "--server-addr", "dns.lan:7053")
 	if code != 0 || !strings.HasSuffix(out, " --server dns.lan:7053\n") || !strings.Contains(out, "automatically: dns.lan:7053\n") {
