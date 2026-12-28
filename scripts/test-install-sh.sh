@@ -226,8 +226,10 @@ for _ in $(seq 100); do
 	sleep 0.1
 done
 [ -n "$code" ] || fail "no code shown: $(cat "$appr_out")"
-"$bin" pending --server "127.0.0.1:$api_port" --data-dir "$data" | grep -q "$code" || fail "code $code not pending on the main node"
-"$bin" approve "$code" --server "127.0.0.1:$api_port" --data-dir "$data" | grep -q "Approved $code: lab.lan" || fail "approve $code"
+out="$("$bin" pending --server "127.0.0.1:$api_port" --data-dir "$data")" || fail "pending: $out"
+expect "$code" pending
+out="$("$bin" approve "$code" --server "127.0.0.1:$api_port" --data-dir "$data")" || fail "approve: $out"
+expect "Approved $code: lab.lan" approve
 wait "$appr_pid" || fail "approval step failed: $(cat "$appr_out")"
 grep -q "Approved as lab.lan" "$appr_out" || fail "approval output: $(cat "$appr_out")"
 grep -q '"pinned_fp"' "$appr_state/agent.json" || fail "agent.json has no pin"
