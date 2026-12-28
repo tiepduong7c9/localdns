@@ -343,3 +343,26 @@ func TestDiscoverAny(t *testing.T) {
 		t.Errorf("discover --any: %d %q\n%s", code, errOut, out)
 	}
 }
+
+// `localdns join`: the approval step alone, into a state dir (no root).
+func TestCLIJoin(t *testing.T) {
+	addr, dir := startPlainServer(t)
+	state := t.TempDir()
+	var out syncBuffer
+	errc := make(chan error, 1)
+	go func() { errc <- cmdJoin([]string{"--state-dir", state, "--server", addr, "--ip", "192.168.1.63"}, &out) }()
+	codes := waitPending(t, adminFor(t, addr, dir), 1)
+	if _, err := adminFor(t, addr, dir).ApproveJoin(testCtx(t), codes[0], "joined"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-errc; err != nil {
+		t.Fatalf("join: %v\n%s", err, out.String())
+	}
+	if _, approved, _ := agent.Identity(state); !approved {
+		t.Fatal("not saved")
+	}
+	_, errOut, code := runCLI(t, "join", "--state-dir", state, "--server", addr)
+	if code != 1 || !strings.Contains(errOut, "already holds an approved node key") {
+		t.Errorf("second join: %d %q", code, errOut)
+	}
+}

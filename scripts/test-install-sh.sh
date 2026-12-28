@@ -201,9 +201,64 @@ expect "would run as root: localdns install --join-token $real_tok --name lab" a
 reject "--server" a6
 out="$(LOCALDNS_DISCOVER_ARGS="--target 127.0.0.1:$disc_port --wait 500ms" irun "$(answers a7 "$fake_tok" '' '' '')")" || fail "a7: $out"
 expect "its certificate does not match this join token" a7
+
+echo "== approval: blank token, discovery finds the real main node without a token"
+out="$(LOCALDNS_DISCOVER_ARGS="--target 127.0.0.1:$disc_port --wait 500ms" irun "$(answers b2 '' '' 'lab')")" || fail "b2: $out"
+echo "$out"
+expect "Join token [blank = approve on the main node]:" b2
+expect "found a main node at 127.0.0.1:$api_port (you confirm it with the approval code)" b2
+expect "joining by approval (a code to approve on the main node comes next)" b2
+expect "would run as root: localdns install --approve --name lab" b2
+reject "--server" b2
+reject "--join-token" b2
+
+echo "== approval: the installed binary shows the code; the admin approves it on the real main node"
+# Not dry-run: `localdns join` is the approval step of the root install
+# without the service (no root needed), run against the loopback main node.
+appr_state="$work/approval-state"
+appr_out="$work/approval.out"
+("$bin" join --state-dir "$appr_state" --server "127.0.0.1:$api_port" --name lab --ip 192.168.1.70 >"$appr_out" 2>&1) &
+appr_pid=$!
+code=""
+for _ in $(seq 100); do
+	code="$(sed -n 's/.*Code: \([0-9][0-9][0-9]-[0-9][0-9][0-9]\).*/\1/p' "$appr_out" | head -n 1)"
+	[ -n "$code" ] && break
+	sleep 0.1
+done
+[ -n "$code" ] || fail "no code shown: $(cat "$appr_out")"
+"$bin" pending --server "127.0.0.1:$api_port" --data-dir "$data" | grep -q "$code" || fail "code $code not pending on the main node"
+"$bin" approve "$code" --server "127.0.0.1:$api_port" --data-dir "$data" | grep -q "Approved $code: lab.lan" || fail "approve $code"
+wait "$appr_pid" || fail "approval step failed: $(cat "$appr_out")"
+grep -q "Approved as lab.lan" "$appr_out" || fail "approval output: $(cat "$appr_out")"
+grep -q '"pinned_fp"' "$appr_state/agent.json" || fail "agent.json has no pin"
+echo "ok"
 kill "$main_pid" 2>/dev/null || true
 wait "$main_pid" 2>/dev/null || true
 main_pid=""
+
+echo "== approval: blank token, typed address"
+out="$(irun "$(answers b1 '' '192.168.1.220' '')")" || fail "b1: $out"
+expect "would run as root: localdns install --approve --server 192.168.1.220" b1
+reject "--join-token" b1
+
+echo "== approval: discovery finds nothing → the address is required"
+out="$(LOCALDNS_DISCOVER_ARGS="--target 127.0.0.1:9 --wait 300ms" irun "$(answers b3 '' '' '' '192.168.1.9' '')")" || fail "b3: $out"
+expect "no main node answered" b3
+expect "Approval needs the main node: enter its IP address" b3
+expect "would run as root: localdns install --approve --server 192.168.1.9" b3
+
+echo "== approval: --approve without a terminal, and not together with a token"
+out="$(LOCALDNS_BASE_URL="file://$root" LOCALDNS_AGENT_CONF="$none_conf" sh -s -- --dry-run --approve --server 192.168.1.220 <"$repo/install.sh" 2>&1)" || fail "b4: $out"
+expect "would run as root: localdns install --approve --server 192.168.1.220" b4
+if out="$(LOCALDNS_BASE_URL="file://$root" LOCALDNS_AGENT_CONF="$none_conf" sh -s -- --dry-run --approve --join-token "$fake_tok" <"$repo/install.sh" 2>&1)"; then
+	fail "b5: --approve with a token succeeded"
+fi
+expect "use either a join token or --approve" b5
+
+echo "== a token answer is re-asked if malformed, with the approval hint"
+out="$(irun "$(answers b6 'nope' '' '192.168.1.220' '')")" || fail "b6: $out"
+expect "Leave it blank to approve this machine on the main node instead." b6
+expect "localdns install --approve --server 192.168.1.220" b6
 
 echo "== flags and environment skip their questions"
 out="$(irun "$(answers a8 '')" --join-token "$fake_tok" --server 192.168.1.220)" || fail "a8: $out"
@@ -227,6 +282,7 @@ fi
 echo "$out"
 expect "a join token is needed and there is no terminal to ask for it" a12
 expect "curl -fsSL https://get.tiepduong.dev/localdns | sh -s -- --join-token 'ldj1-…'" a12
+expect "sh -s -- --approve --server <main-node-IP>" a12
 reject "fetching" a12
 
 echo "== upgrade prompt on an installed machine"

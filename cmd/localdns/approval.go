@@ -118,6 +118,34 @@ func cmdDeny(args []string, w io.Writer) error {
 	return nil
 }
 
+// cmdJoin is `localdns join`: the approval step of `localdns install`
+// without installing anything: the node key and the pinned certificate go
+// to the state dir, for `localdns agent -state-dir d` runs (development,
+// tests). No root needed if the state dir is writable.
+func cmdJoin(args []string, w io.Writer) error {
+	fs := flag.NewFlagSet("join", flag.ContinueOnError)
+	cfg := agent.DefaultConfig()
+	fs.StringVar(&cfg.StateDir, "state-dir", cfg.StateDir, "agent state dir to save the node key in")
+	fs.StringVar(&cfg.Server, "server", "", "main node host[:port] (default: find it by UDP broadcast)")
+	fs.StringVar(&cfg.Name, "name", "", "requested name (default: hostname)")
+	fs.StringVar(&cfg.IP, "ip", "", "LAN IPv4 to register (default: auto-detect)")
+	fs.IntVar(&cfg.DiscoveryPort, "discovery-port", cfg.DiscoveryPort, "main node discovery port (UDP)")
+	pos, err := parseArgs(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return usageError("usage: localdns join [--state-dir d] [--server host[:port]] [--name n] [--ip a]")
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	if _, approved, _ := agent.Identity(cfg.StateDir); approved {
+		return fmt.Errorf("%s already holds an approved node key; delete %s to join again", cfg.StateDir, agent.StateFile)
+	}
+	return approveJoin(w, cfg)
+}
+
 // printJoinsStatus prints the approval part of the main node's status.
 func printJoinsStatus(w io.Writer, js *api.JoinsStatus) {
 	if js == nil {

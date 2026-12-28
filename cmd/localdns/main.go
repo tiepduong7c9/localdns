@@ -44,12 +44,15 @@ Usage:
                                                              without --join-token it shows a code to
                                                              approve on the main node (--approve: even
                                                              without a terminal)
+  localdns join [--state-dir d] [--server a] [--name n]      join by approval without installing the
+                                                             service (node key → state dir; for
+                                                             unprivileged localdns agent -state-dir d)
   localdns uninstall [--purge]                               stop + remove the service and every DNS
                                                              change; --purge also deletes config/state (root)
 
   localdns status [--state-dir d]                            local agent status, plus the main
                                                              node's status if an admin token is found
-  localdns discover [--join-token t] [--target ip[:port]] [--port p] [--wait 3s]
+  localdns discover [--join-token t | --any] [--target ip[:port]] [--port p] [--wait 3s]
                                                              broadcast once and list the main nodes that
                                                              answer (fingerprint match, TLS check)
   localdns resolve <name> [--type A] [--tcp] [--dns addr]    ask the agent's DNS responder directly
@@ -115,6 +118,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		err = cmdNames(rest, stdout)
 	case "nodes":
 		err = cmdNodes(rest, stdout)
+	case "join":
+		err = cmdJoin(rest, stdout)
 	case "pending":
 		err = cmdPending(rest, stdout)
 	case "approve":

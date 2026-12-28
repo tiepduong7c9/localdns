@@ -3,13 +3,18 @@
 #
 #   curl -fsSL https://get.tiepduong.dev/localdns | sh
 #
-# Interactive by default: it asks for the join token, the main node address
+# Interactive by default: it asks for the join token (blank = approve this
+# machine on the main node with a 6-digit code), the main node address
 # (blank = find it on the LAN) and a name for this machine. On a machine that
 # already runs the agent it offers an upgrade that keeps the settings.
 #
 # Non-interactive (scripts, no terminal):
 #
 #   curl -fsSL https://get.tiepduong.dev/localdns | sh -s -- --join-token 'ldj1-…' --server 192.168.1.220
+#
+# or, without a token, print a code to approve on the main node:
+#
+#   curl -fsSL https://get.tiepduong.dev/localdns | sh -s -- --approve --server 192.168.1.220
 #
 # Every argument except the script options below is passed to `localdns
 # install` (--join-token, --server, --name, --mode, --ip, …); a value given
@@ -41,6 +46,10 @@
 #
 # The download, the checksum check and discovery run as the calling user;
 # only the final `localdns install` runs as root (through sudo when needed).
+# Join by approval also runs in that root step: `localdns install --approve`
+# shows the code, waits for the admin and saves the node key straight into
+# the agent's state, so no credential passes through this script, a temp
+# file or a command line.
 set -eu
 
 # The release workflow replaces "latest" with the tag it publishes, so
@@ -73,7 +82,7 @@ trap 'cleanup; exit 143' TERM
 # Take the script's own options out of "$@"; keep everything else in order
 # and note the values of the flags that replace a question.
 flag_token="" flag_server="" flag_name=""
-has_token=0 has_server=0 has_name=0
+has_token=0 has_server=0 has_name=0 has_approve=0
 n=$#
 while [ "$n" -gt 0 ]; do
 	arg=$1
@@ -89,6 +98,10 @@ while [ "$n" -gt 0 ]; do
 	--version=*) version=${arg#*=} ;;
 	--dry-run) dry_run=1 ;;
 	--yes | -y) assume_yes=1 ;;
+	-approve | --approve)
+		has_approve=1
+		set -- "$@" "$arg"
+		;;
 	-join-token | --join-token | -server | --server | -name | --name)
 		[ "$n" -gt 0 ] || die "$arg needs a value"
 		val=$1
@@ -163,14 +176,18 @@ if [ "$installed" = 1 ]; then
 	fi
 else
 	mode=setup
-	if [ "$has_token" = 0 ] && [ "$ask" = 0 ]; then
+	if [ "$has_token" = 0 ] && [ "$has_approve" = 0 ] && [ "$ask" = 0 ]; then
 		die "a join token is needed and there is no terminal to ask for it.
-Run it in a terminal:
+Run it in a terminal (press Enter at the token question to approve this machine on the main node):
   curl -fsSL $short_url | sh
 or give everything up front:
   curl -fsSL $short_url | sh -s -- --join-token 'ldj1-…' --server <main-node-IP> --name <name>
-(or set LOCALDNS_TOKEN, LOCALDNS_SERVER, LOCALDNS_NAME). On the main node,
-'localdns server join-command' prints both forms with the token filled in."
+(or set LOCALDNS_TOKEN, LOCALDNS_SERVER, LOCALDNS_NAME), or print a code to approve on the main node:
+  curl -fsSL $short_url | sh -s -- --approve --server <main-node-IP>
+On the main node, 'localdns server join-command' prints these with the token filled in."
+	fi
+	if [ "$has_token" = 1 ] && [ "$has_approve" = 1 ]; then
+		die "use either a join token or --approve, not both"
 	fi
 fi
 
@@ -343,13 +360,20 @@ check_server() {
 	esac
 }
 
-# discover TOKEN: one discovery round; the API address is in $found.
+# discover TOKEN: one discovery round; the API address is in $found. An
+# empty TOKEN (join by approval) accepts the one main node that answers:
+# the approval code confirms it.
 discover() {
 	found=""
 	say "localdns: looking for the main node on the LAN (UDP broadcast, port 7054)…"
+	if [ -n "$1" ]; then
+		set -- --join-token "$1"
+	else
+		set -- --any
+	fi
 	# Word splitting of LOCALDNS_DISCOVER_ARGS is intended.
 	# shellcheck disable=SC2086
-	disc_out=$("$bin" discover --join-token "$1" --wait 3s ${LOCALDNS_DISCOVER_ARGS:-} </dev/null 2>&1) || true
+	disc_out=$("$bin" discover "$@" --wait 3s ${LOCALDNS_DISCOVER_ARGS:-} </dev/null 2>&1) || true
 	found=$(printf '%s\n' "$disc_out" | awk '/chosen/ { print $1; exit }')
 	[ -n "$found" ]
 }
@@ -370,18 +394,26 @@ upgrade)
 	summary="upgrading the agent to $new_version (settings in $agent_conf kept)"
 	;;
 setup)
-	# 1. Join token (discovery needs it to check the main node).
-	if [ "$has_token" = 0 ]; then
+	# 1. Join token (discovery needs it to check the main node); blank =
+	# join by approval: the root step shows a code to approve on the main node.
+	approval=$has_approve
+	if [ "$has_token" = 0 ] && [ "$has_approve" = 0 ]; then
 		while :; do
-			prompt "Join token (run 'localdns server token' on the main node):"
+			prompt "Join token [blank = approve on the main node]:"
 			reply=$(printf '%s' "$reply" | tr '[:upper:]' '[:lower:]')
-			if check_token "$reply"; then
+			if [ -z "$reply" ] || check_token "$reply"; then
 				break
 			fi
 			say "  That is not a join token: it looks like ldj1-<52 letters/digits>-<26 letters/digits>." >&2
+			say "  Leave it blank to approve this machine on the main node instead." >&2
 		done
-		flag_token=$reply
-		set -- "$@" --join-token "$reply"
+		if [ -z "$reply" ]; then
+			approval=1
+			set -- "$@" --approve
+		else
+			flag_token=$reply
+			set -- "$@" --join-token "$reply"
+		fi
 	elif [ -n "$env_token" ]; then
 		set -- "$@" --join-token "$env_token"
 	fi
@@ -400,7 +432,11 @@ setup)
 			set -- "$@" --server "$reply"
 			where="main node $reply"
 		elif discover "$flag_token"; then
-			say "localdns: found the main node at ${found%:7053} (certificate matches the token)."
+			if [ "$approval" = 1 ]; then
+				say "localdns: found a main node at ${found%:7053} (you confirm it with the approval code)."
+			else
+				say "localdns: found the main node at ${found%:7053} (certificate matches the token)."
+			fi
 			where="main node ${found%:7053} (found automatically; the agent finds it again if it moves)"
 		else
 			case $disc_out in
@@ -408,13 +444,24 @@ setup)
 				say "localdns: no main node answered. Either it is not running, or this machine's firewall" >&2
 				say "  drops the reply to a broadcast (firewalld on Fedora/RHEL does). Entering its IP avoids that." >&2
 				;;
+			*"several main nodes"*)
+				say "localdns: several main nodes answered; enter the address of yours." >&2
+				;;
 			*)
 				say "localdns: a main node answered, but its certificate does not match this join token" >&2
 				say "  (a token from another main node, or the main node's certificate was renewed)." >&2
 				;;
 			esac
 			while :; do
-				prompt "Main node IP address [blank = install anyway; the agent keeps searching]:"
+				if [ "$approval" = 1 ]; then
+					prompt "Main node IP address:"
+					[ -n "$reply" ] || {
+						say "  Approval needs the main node: enter its IP address, e.g. 192.168.1.220." >&2
+						continue
+					}
+				else
+					prompt "Main node IP address [blank = install anyway; the agent keeps searching]:"
+				fi
 				if [ -z "$reply" ] || check_server "$reply"; then
 					break
 				fi
@@ -460,6 +507,9 @@ setup)
 		shown_name="$(default_name) (from the hostname)"
 	fi
 	summary="installing the agent $new_version as $shown_name, $where"
+	if [ "$approval" = 1 ]; then
+		summary="$summary; joining by approval (a code to approve on the main node comes next)"
+	fi
 	;;
 pass)
 	[ -z "$env_token" ] || set -- "$@" --join-token "$env_token"
