@@ -108,8 +108,9 @@ sudo ./localdns install --join-token "$TOKEN"
 ```
 
 (The one-line install does the same from a release:
-`curl -fsSL https://github.com/tiepduong7c9/localdns/releases/latest/download/install.sh | sh -s -- --join-token "$TOKEN"`;
-`localdns server join-command --no-server` on the main node prints it.)
+`curl -fsSL https://get.tiepduong.dev/localdns | sh`, paste the token and
+leave the address blank; `localdns server join-command --no-server` on the
+main node prints the command and the token.)
 
 Expected among the output:
 

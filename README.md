@@ -16,47 +16,61 @@ custom name defined by the admin.
 
 ## Quick install (agent, macOS and Linux)
 
-With a main node running (see "How it works" below), one command installs
-the agent on a new machine:
+With a main node running (see "How it works" below), run this on a new
+machine:
 
 ```
-curl -fsSL https://github.com/tiepduong7c9/localdns/releases/latest/download/install.sh | sh -s -- --join-token 'ldj1-…' --server 192.168.1.220
+curl -fsSL https://get.tiepduong.dev/localdns | sh
 ```
 
-The easiest way to get this line with the real token and address filled in
-is to run this on the main node:
+It asks three questions, each with a sensible default:
 
-```
-sudo localdns server join-command
-```
-
-It pins the main node's own version and uses its LAN address;
-`--server-addr <ip>` sets another address, `--no-server` leaves `--server`
-out so the agent finds the main node by broadcast.
-
-[install.sh](install.sh) detects the OS (macOS, Linux) and CPU (amd64,
-arm64), downloads the release archive and `SHA256SUMS`, stops if the checksum
-does not match, and runs `sudo localdns install` with your arguments
-(`--join-token`, `--server`, `--name`, `--mode`, …). It needs `curl` or
-`wget`, `tar` and `sha256sum` or `shasum`. Reading a script before piping it
-into a shell is good practice: open the link above, or download it first:
-
-```
-curl -fsSLO https://github.com/tiepduong7c9/localdns/releases/latest/download/install.sh
-less install.sh
-sh install.sh --join-token 'ldj1-…' --server 192.168.1.220
+```text
+Join token (run 'localdns server token' on the main node): ldj1-…
+Main node address [blank = find it automatically]:
+localdns: found the main node at 192.168.1.220 (certificate matches the token).
+Name for this machine [fedora-vm]:
+localdns: installing the agent v0.3.0 as fedora-vm, main node 192.168.1.220 (found automatically; …)
 ```
 
-Run it again without arguments to upgrade an installed agent (the config in
-`/etc/localdns/agent.conf` is kept):
+and then asks for your sudo password for the install itself. If the main
+node is not found (this machine's firewall can drop the reply, as firewalld
+on Fedora does), it asks for the main node's IP. Run the same command again
+later to upgrade; it keeps the settings.
+
+On the main node, `sudo localdns server join-command` prints the command and
+the join token to paste, plus a non-interactive form for scripts:
+
+```
+curl -fsSL https://get.tiepduong.dev/localdns | sh -s -- --join-token 'ldj1-…' --server 192.168.1.220 --name fedora-vm
+```
+
+`https://get.tiepduong.dev/localdns` is the project's install address; it
+redirects to [install.sh](install.sh) of the latest release, which also
+works directly:
 
 ```
 curl -fsSL https://github.com/tiepduong7c9/localdns/releases/latest/download/install.sh | sh
 ```
 
-`--version v0.2.0` (or `LOCALDNS_VERSION=v0.2.0`) installs a given release;
-`--dry-run` downloads and checks everything and prints the install command
-without running it. Windows is not supported yet.
+The script detects the OS (macOS, Linux) and CPU (amd64, arm64), downloads
+the release archive and `SHA256SUMS`, stops if the checksum does not match,
+and runs `sudo localdns install` with your answers and arguments
+(`--join-token`, `--server`, `--name`, `--mode`, …; also
+`LOCALDNS_TOKEN`, `LOCALDNS_SERVER`, `LOCALDNS_NAME`). It needs `curl` or
+`wget`, `tar` and `sha256sum` or `shasum`. Reading a script before piping it
+into a shell is good practice: open [install.sh](install.sh), or download it
+first:
+
+```
+curl -fsSLo install.sh https://get.tiepduong.dev/localdns
+less install.sh
+sh install.sh
+```
+
+`--version v0.2.0` installs a given release, `--yes` asks nothing and uses
+the defaults, `--dry-run` downloads, checks and asks, then prints the install
+command without running it. Windows is not supported yet.
 
 **Status:** M1–M5 done — the main node (`localdns server`: registry, HTTPS
 API, tokens, admin CLI, Docker image), the agent (`localdns agent`: joins,
@@ -141,8 +155,8 @@ Docker image.
 
 ## Install the agent on a machine (macOS, Linux with systemd)
 
-The quickest way is the one-liner from "Quick install" above
-(`sudo localdns server join-command` on the main node prints it). By hand,
+The quickest way is `curl -fsSL https://get.tiepduong.dev/localdns | sh`
+("Quick install" above). By hand,
 get the join token with `localdns server token` on the main node, then:
 
 ```

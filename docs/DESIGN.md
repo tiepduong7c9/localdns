@@ -633,15 +633,25 @@ A managed block in the hosts file, rewritten on every map change:
   It needs root: if not root, it prints exactly what it will change and asks the
   user to re-run with `sudo` (it never calls sudo itself).
 - **One-line install** (`install.sh`, attached to every release):
-  `curl -fsSL …/releases/latest/download/install.sh | sh -s -- --join-token … --server …`.
+  `curl -fsSL https://get.tiepduong.dev/localdns | sh` (the short address
+  redirects to `…/releases/latest/download/install.sh`). Without arguments it
+  asks, on `/dev/tty`, for the join token, the main node address (blank =
+  one discovery round with the downloaded binary; if nothing matches, it
+  explains the usual cause and asks for an IP) and the name (default: the
+  normalised hostname; the server's name rules); on a machine with an agent
+  it offers an upgrade instead. Flags and `LOCALDNS_TOKEN/SERVER/NAME` skip
+  their questions; no terminal and no token is an error that shows the
+  non-interactive form (`… | sh -s -- --join-token … --server …`).
   The POSIX sh script runs as the user: it picks the archive for the OS/CPU
   (latest: the matching line of the release's `SHA256SUMS`, which carries the
   version in the file name), checks its SHA-256 and stops on a mismatch,
   then runs `localdns install` with the remaining arguments, through `sudo`
-  only for that last step. No arguments = upgrade (existing `agent.conf` kept).
+  only for that last step. With an agent installed, no arguments = upgrade
+  (existing `agent.conf` kept).
   The release workflow sets the script's default version to the tag, so
   `releases/download/vX.Y.Z/install.sh` installs vX.Y.Z. `localdns server
-  join-command` on the main node prints the line with the join token, the
+  join-command` on the main node prints the short command and the join
+  token, then the non-interactive line with the join token, the
   main node's address (`advertise` → `self_ip` → LAN IPv4) and, for release
   builds, its own version. A binary that was at `/usr/local/bin/localdns`
   before the agent (the main node's server) is replaced on upgrade but never
