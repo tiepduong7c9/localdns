@@ -64,10 +64,44 @@ jobs:
           GOARCH: ${{ matrix.goarch }}
         run: go build -trimpath -o /dev/null ./...
 
+  # install.sh: shellcheck, then a dry run against fake releases built here
+  # (file:// and, on Linux, HTTP with curl and wget; checksum mismatch).
+  install-script:
+    name: install.sh (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: shellcheck
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v shellcheck >/dev/null; then
+            sudo apt-get update && sudo apt-get install -y shellcheck
+          fi
+          shellcheck --version
+          shellcheck -s sh install.sh
+          shellcheck scripts/test-install-sh.sh
+      - name: dash and wget
+        if: runner.os == 'Linux'
+        run: command -v dash && command -v wget
+      - name: dry-run test
+        env:
+          LOCALDNS_TEST_HTTP: ${{ runner.os == 'Linux' && '1' || '0' }}
+        run: scripts/test-install-sh.sh
+
   # Publishes ghcr.io/<owner>/localdns:edge after every green push to main.
   docker-edge:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [test, build]
+    needs: [test, build, install-script]
     permissions:
       contents: read
       packages: write

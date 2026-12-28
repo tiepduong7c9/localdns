@@ -2,7 +2,9 @@ name: Release
 
 # Push a tag like v0.1.0 to publish:
 #   - a GitHub Release with localdns_<version>_<os>_<arch>.tar.gz for
-#     linux/darwin × amd64/arm64 and SHA256SUMS
+#     linux/darwin × amd64/arm64, SHA256SUMS and install.sh (its default
+#     version set to the tag, so releases/download/<tag>/install.sh installs
+#     that tag; releases/latest/download/install.sh is the newest)
 #   - the Docker image ghcr.io/<owner>/localdns:<version>, :<major.minor>, :latest
 on:
   push:
@@ -28,6 +30,8 @@ jobs:
           cache: true
       - run: go vet ./...
       - run: go test -race ./...
+      - run: shellcheck -s sh install.sh
+      - run: scripts/test-install-sh.sh
 
   release:
     needs: test
@@ -65,6 +69,9 @@ jobs:
           done
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
           cat dist/SHA256SUMS
+          sed "s/^default_version=\"latest\"\$/default_version=\"${TAG}\"/" install.sh > dist/install.sh
+          grep -q "^default_version=\"${TAG}\"\$" dist/install.sh
+          chmod 755 dist/install.sh
 
       - name: Check version string
         env:
@@ -84,7 +91,7 @@ jobs:
           set -euo pipefail
           flags=()
           case "$TAG" in *-*) flags+=(--prerelease) ;; esac
-          gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS \
+          gh release create "$TAG" dist/*.tar.gz dist/SHA256SUMS dist/install.sh \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" \
             --generate-notes "${flags[@]}"
 
