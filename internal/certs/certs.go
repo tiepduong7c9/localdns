@@ -16,6 +16,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/tiepduong7c9/localdns/internal/fsutil"
@@ -117,6 +118,50 @@ func PinnedClientConfig(fp []byte) *tls.Config {
 			return nil
 		},
 	}
+}
+
+// ErrCertChanged is returned when a trust-on-first-use connection sees a
+// different certificate than the first one.
+var ErrCertChanged = errors.New("server certificate changed during the join (another server answered?)")
+
+// TOFU is trust on first use for one join exchange: Config accepts the
+// first server certificate it sees and from then on only that one. The
+// caller authenticates the recorded certificate out of band (the
+// join-by-approval code, DESIGN.md §12) before trusting anything it got.
+type TOFU struct {
+	mu  sync.Mutex
+	der []byte
+}
+
+// Config returns the client TLS config that records / enforces the certificate.
+func (t *TOFU) Config() *tls.Config {
+	return &tls.Config{
+		MinVersion:         tls.VersionTLS13,
+		InsecureSkipVerify: true, // see VerifyConnection; authenticated by the join code
+		VerifyConnection: func(cs tls.ConnectionState) error {
+			if len(cs.PeerCertificates) == 0 {
+				return errors.New("server sent no certificate")
+			}
+			der := cs.PeerCertificates[0].Raw
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			if t.der == nil {
+				t.der = bytes.Clone(der)
+				return nil
+			}
+			if !bytes.Equal(t.der, der) {
+				return ErrCertChanged
+			}
+			return nil
+		},
+	}
+}
+
+// Cert returns the recorded certificate (DER), nil before the first connection.
+func (t *TOFU) Cert() []byte {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return bytes.Clone(t.der)
 }
 
 // ServerConfig returns the server-side TLS config for cert.

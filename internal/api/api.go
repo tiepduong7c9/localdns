@@ -26,6 +26,14 @@ const (
 	CodeUnknownNode  = "unknown_node"
 	CodeRateLimited  = "rate_limited"
 	CodeInternal     = "internal"
+
+	// Join by approval (DESIGN.md §12).
+	CodeJoinDisabled   = "join_disabled"   // approval_join = false on the main node
+	CodeJoinFull       = "join_full"       // too many requests waiting (per source IP or overall)
+	CodeJoinUnknown    = "join_unknown"    // no such request, or it expired
+	CodeJoinState      = "join_state"      // the request is not in a state that allows this
+	CodeCommitMismatch = "commit_mismatch" // the revealed nonce does not open the commitment
+	CodeCodeCollision  = "code_collision"  // another waiting request has the same code; start again
 )
 
 // Health is returned by GET /v1/health (no auth).
@@ -153,6 +161,96 @@ type JoinToken struct {
 	JoinToken string `json:"join_token"`
 }
 
+// --- join by approval (DESIGN.md §12) ---
+
+// JoinRequest is the body of POST /v1/join (no auth; rate-limited). The
+// request ID returned is the bearer secret for the later steps.
+type JoinRequest struct {
+	NodeID        string     `json:"node_id"`
+	Hostname      string     `json:"hostname"`
+	RequestedName string     `json:"requested_name,omitempty"`
+	IP            netip.Addr `json:"ip,omitzero"` // empty = request source address
+	OS            string     `json:"os,omitempty"`
+	Version       string     `json:"version,omitempty"`
+	AgentCommit   string     `json:"agent_commit"` // hex SHA-256 commitment to the agent nonce
+}
+
+// JoinStarted answers POST /v1/join.
+type JoinStarted struct {
+	RequestID    string    `json:"request_id"`    // secret; send as bearer token from now on
+	ServerCommit string    `json:"server_commit"` // hex commitment to the server nonce
+	Expires      time.Time `json:"expires"`
+}
+
+// JoinReveal is the body of POST /v1/join/reveal (bearer: request ID).
+type JoinReveal struct {
+	AgentNonce string `json:"agent_nonce"` // hex
+}
+
+// JoinRevealed answers POST /v1/join/reveal. The server does not send the
+// code: each side computes it from its own view.
+type JoinRevealed struct {
+	ServerNonce string `json:"server_nonce"` // hex
+}
+
+// Join request states.
+const (
+	JoinCommitted = "committed" // waiting for the agent's reveal (not listed)
+	JoinPending   = "pending"   // waiting for an admin
+	JoinApproved  = "approved"
+	JoinDenied    = "denied"
+)
+
+// JoinStatus answers GET /v1/join/status (bearer: request ID; long-poll).
+type JoinStatus struct {
+	State    string            `json:"state"`
+	Expires  time.Time         `json:"expires"`
+	Register *RegisterResponse `json:"register,omitempty"` // approved: the node key and name
+}
+
+// PendingJoin is one waiting request in GET /v1/admin/joins.
+type PendingJoin struct {
+	Code          string     `json:"code"` // 6 digits
+	RequestedName string     `json:"requested_name,omitempty"`
+	Hostname      string     `json:"hostname"`
+	OS            string     `json:"os,omitempty"`
+	Version       string     `json:"version,omitempty"`
+	IP            netip.Addr `json:"ip"`     // address the node will be registered with
+	Source        netip.Addr `json:"source"` // address the request came from
+	Existing      string     `json:"existing,omitempty"` // name of an already registered node with this node ID (a re-join)
+	Created       time.Time  `json:"created"`
+	Expires       time.Time  `json:"expires"`
+}
+
+// ApproveRequest is the body of POST /v1/admin/joins/{code}/approve.
+type ApproveRequest struct {
+	Name string `json:"name,omitempty"` // overrides the requested name
+}
+
+// ApproveResponse answers POST /v1/admin/joins/{code}/approve.
+type ApproveResponse struct {
+	Node    NodeInfo `json:"node"`
+	FQDN    string   `json:"fqdn"`
+	Warning string   `json:"warning,omitempty"`
+}
+
+// JoinEvent is a recent approval decision, shown in the main node's status.
+type JoinEvent struct {
+	Time     time.Time  `json:"time"`
+	Action   string     `json:"action"` // approved | denied
+	Code     string     `json:"code"`
+	Name     string     `json:"name,omitempty"` // approved: assigned name
+	Hostname string     `json:"hostname"`
+	Source   netip.Addr `json:"source"`
+}
+
+// JoinsStatus is the approval part of the main node's status.
+type JoinsStatus struct {
+	Enabled bool        `json:"enabled"`
+	Pending int         `json:"pending"`
+	Recent  []JoinEvent `json:"recent,omitempty"` // newest first, last 24 h
+}
+
 // Status is returned by GET /v1/admin/status.
 type Status struct {
 	Version     string    `json:"version"`
@@ -169,6 +267,8 @@ type Status struct {
 	Discovery *DiscoveryStatus `json:"discovery,omitempty"`
 	// Self is the main node's own record; nil without register_self.
 	Self *SelfStatus `json:"self,omitempty"`
+	// Joins is join by approval: enabled, waiting requests, recent decisions.
+	Joins *JoinsStatus `json:"joins,omitempty"`
 }
 
 // SelfStatus describes the main node's own record (register_self).

@@ -5,6 +5,7 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -30,11 +31,17 @@ type Client struct {
 // 7053) that accepts only a certificate with fingerprint fp and sends token
 // as bearer token.
 func New(server string, fp []byte, tok string) *Client {
+	return NewTLS(server, certs.PinnedClientConfig(fp), tok)
+}
+
+// NewTLS is New with a caller-made TLS config (join by approval: trust on
+// first use, certs.TOFU).
+func NewTLS(server string, tc *tls.Config, tok string) *Client {
 	if _, _, err := net.SplitHostPort(server); err != nil {
 		server = net.JoinHostPort(server, strconv.Itoa(api.DefaultPort))
 	}
 	tr := &http.Transport{
-		TLSClientConfig:     certs.PinnedClientConfig(fp),
+		TLSClientConfig:     tc,
 		TLSHandshakeTimeout: 10 * time.Second,
 		IdleConnTimeout:     2 * time.Minute,
 		ForceAttemptHTTP2:   true,
@@ -212,4 +219,51 @@ func (c *Client) RotateJoinToken(ctx context.Context) (string, error) {
 	var t api.JoinToken
 	_, err := c.do(ctx, "POST", "/v1/admin/join-token", nil, &t)
 	return t.JoinToken, err
+}
+
+// JoinStart calls POST /v1/join (no token).
+func (c *Client) JoinStart(ctx context.Context, req api.JoinRequest) (api.JoinStarted, error) {
+	var res api.JoinStarted
+	_, err := c.do(ctx, "POST", "/v1/join", req, &res)
+	return res, err
+}
+
+// JoinReveal calls POST /v1/join/reveal (client token = request ID).
+func (c *Client) JoinReveal(ctx context.Context, req api.JoinReveal) (api.JoinRevealed, error) {
+	var res api.JoinRevealed
+	_, err := c.do(ctx, "POST", "/v1/join/reveal", req, &res)
+	return res, err
+}
+
+// JoinStatus long-polls GET /v1/join/status (client token = request ID).
+func (c *Client) JoinStatus(ctx context.Context, wait time.Duration) (api.JoinStatus, error) {
+	var res api.JoinStatus
+	_, err := c.do(ctx, "GET", "/v1/join/status?wait="+strconv.Itoa(int(wait/time.Second)), nil, &res)
+	return res, err
+}
+
+// JoinCancel calls DELETE /v1/join (client token = request ID).
+func (c *Client) JoinCancel(ctx context.Context) error {
+	_, err := c.do(ctx, "DELETE", "/v1/join", nil, nil)
+	return err
+}
+
+// Joins calls GET /v1/admin/joins.
+func (c *Client) Joins(ctx context.Context) ([]api.PendingJoin, error) {
+	var js []api.PendingJoin
+	_, err := c.do(ctx, "GET", "/v1/admin/joins", nil, &js)
+	return js, err
+}
+
+// ApproveJoin calls POST /v1/admin/joins/{code}/approve.
+func (c *Client) ApproveJoin(ctx context.Context, code, name string) (api.ApproveResponse, error) {
+	var res api.ApproveResponse
+	_, err := c.do(ctx, "POST", "/v1/admin/joins/"+url.PathEscape(code)+"/approve", api.ApproveRequest{Name: name}, &res)
+	return res, err
+}
+
+// DenyJoin calls POST /v1/admin/joins/{code}/deny.
+func (c *Client) DenyJoin(ctx context.Context, code string) error {
+	_, err := c.do(ctx, "POST", "/v1/admin/joins/"+url.PathEscape(code)+"/deny", nil, nil)
+	return err
 }
