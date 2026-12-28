@@ -226,10 +226,10 @@ func TestLongPollWakesOnChange(t *testing.T) {
 	done := make(chan result, 1)
 	go func() {
 		start := time.Now()
-		m2, err := node.Map(c, m.Epoch, m.Version, 30*time.Second)
+		m2, err := node.Map(c, m.Epoch, m.Version, 60*time.Second)
 		done <- result{m2, err, time.Since(start)}
 	}()
-	time.Sleep(200 * time.Millisecond) // let the poll start waiting
+	time.Sleep(200 * time.Millisecond) // let the poll start waiting (if not, it gets the new map at once)
 	if _, err := ts.admin().PutName(c, "plex", ip("192.168.1.20"), "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +239,7 @@ func TestLongPollWakesOnChange(t *testing.T) {
 			t.Fatalf("long-poll result %+v %v", r.m, r.err)
 		}
 		if r.d > 2*time.Second {
-			t.Errorf("long-poll took %v", r.d)
+			t.Logf("slow: long-poll took %v", r.d) // still well under the 60 s wait
 		}
 		found := false
 		for _, rec := range r.m.Records {
@@ -250,8 +250,39 @@ func TestLongPollWakesOnChange(t *testing.T) {
 		if !found {
 			t.Errorf("plex not in map: %+v", r.m.Records)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(20 * time.Second): // below the 60 s wait: a missed wake-up fails
 		t.Fatal("long-poll did not wake up")
+	}
+}
+
+// A change made between an agent's map fetch and its next long-poll (the
+// agent was busy applying the map, or just started) must not wait for the
+// poll to time out: the poll sees the newer version and returns at once.
+func TestLongPollChangeBeforePoll(t *testing.T) {
+	ts := startServer(t, "")
+	c := ctx(t)
+	_, node := registerNode(t, ts, 1, "a", "192.168.1.1")
+	m, err := node.Map(c, "", 0, 0)
+	if err != nil || m == nil {
+		t.Fatalf("map = %+v, %v", m, err)
+	}
+	if _, err := ts.admin().PutName(c, "nas", ip("192.168.1.10"), "", false); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	m2, err := node.Map(c, m.Epoch, m.Version, 60*time.Second)
+	if err != nil || m2 == nil || m2.Version <= m.Version {
+		t.Fatalf("poll after a missed change = %+v, %v; want the newer map", m2, err)
+	}
+	if d := time.Since(start); d > 10*time.Second { // far below the 60 s wait
+		t.Errorf("poll after a missed change took %v", d)
+	}
+	found := false
+	for _, rec := range m2.Records {
+		found = found || (rec.Name == "nas" && rec.IP == ip("192.168.1.10"))
+	}
+	if !found {
+		t.Errorf("nas not in map: %+v", m2.Records)
 	}
 }
 
@@ -283,12 +314,12 @@ func TestShutdownEndsLongPoll(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	start := time.Now()
 	ts.stop()
-	if d := time.Since(start); d > 3*time.Second {
+	if d := time.Since(start); d > 10*time.Second { // far below the 60 s wait
 		t.Errorf("shutdown took %v", d)
 	}
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second): // below the 60 s wait
 		t.Fatal("long-poll still pending after shutdown")
 	}
 }

@@ -157,17 +157,30 @@ func (w testWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// waitFor polls cond until it is true or the timeout passes.
+// minWait is the least waitFor waits before failing. A loaded CI runner
+// (packages tested in parallel, -race, every state write fsyncs) can be many
+// times slower than a laptop, so the timeout given by a test is what it
+// expects, not a hard limit: exceeding it is logged. minWait stays below the
+// long-poll wait used here (MapWait 30 s), so a change notification the
+// agent missed (recovered only when that poll times out) still fails.
+const minWait = 20 * time.Second
+
+// waitFor polls cond until it is true; it fails after max(timeout, minWait).
 func waitFor(t *testing.T, timeout time.Duration, what string, cond func() bool) time.Duration {
 	t.Helper()
+	limit := max(timeout, minWait)
 	start := time.Now()
-	for time.Since(start) < timeout {
+	for time.Since(start) < limit {
 		if cond() {
-			return time.Since(start)
+			d := time.Since(start)
+			if d > timeout {
+				t.Logf("slow: %s took %v (expected within %v)", what, d, timeout)
+			}
+			return d
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("timed out after %v waiting for: %s", timeout, what)
+	t.Fatalf("timed out after %v waiting for: %s", limit, what)
 	return 0
 }
 

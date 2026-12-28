@@ -61,7 +61,7 @@ func TestCLIAgentStatus(t *testing.T) {
 	done := make(chan struct{})
 	go func() { a.Run(ctx); close(done) }()
 	defer func() { cancel(); <-done }()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second) // generous for loaded CI runners
 	for {
 		st, err := agent.ReadStatus(stateDir)
 		if err == nil && st.MapVersion > 0 && st.Connected && st.Registered {

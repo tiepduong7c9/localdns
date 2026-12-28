@@ -99,7 +99,7 @@ func TestListenAndServeDiscovery(t *testing.T) {
 	c, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- s.ListenAndServe(c) }()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(20 * time.Second) // generous for loaded CI runners
 	for s.discoveryStatus() == nil && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}

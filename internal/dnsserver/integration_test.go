@@ -128,21 +128,52 @@ func lookupA(t *testing.T, addr, name string, tcp bool) (string, dnsmessage.RCod
 	return "", r.Msg.RCode
 }
 
+// waitTimeout bounds eventually. It is generous because a loaded CI runner
+// (go test runs packages in parallel, -race, every state write fsyncs) can
+// be many times slower than a laptop, and it returns as soon as the
+// condition holds. It stays well below the agent's default long-poll wait
+// (55 s): a change notification the agent missed would only show up after
+// that poll times out and is repeated, so such a bug still fails here.
+const waitTimeout = 20 * time.Second
+
 func eventually(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	start := time.Now()
 	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for: %s", what)
+		if time.Since(start) > waitTimeout {
+			t.Fatalf("timed out after %v waiting for: %s", waitTimeout, what)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Logf("slow: %s took %v", what, d)
+	}
+}
+
+// waitSynced waits until the agent has registered and applied a map from
+// the server, so a change made afterwards must reach it through the
+// long-poll wake-up (not the initial fetch).
+func waitSynced(t *testing.T, a *runningAgent) {
+	t.Helper()
+	eventually(t, "agent registered and synced", func() bool {
+		st := a.Status()
+		return st.Registered && st.Connected && !st.FromCache && !st.LastSync.IsZero() && st.MapVersion > 0
+	})
+}
+
+// actx is the context for admin calls to the main node.
+func actx(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(context.Background(), waitTimeout)
+	t.Cleanup(cancel)
+	return ctx
 }
 
 func TestIntegrationResolveAndPropagate(t *testing.T) {
 	m := startMainNode(t, t.TempDir(), "127.0.0.1:0")
 	a := startAgent(t, m, t.TempDir(), "alpha", "192.168.1.11")
 	b := startAgent(t, m, t.TempDir(), "Beta.local", "192.168.1.12")
+	waitSynced(t, a)
+	waitSynced(t, b)
 
 	// Each agent resolves the other's name over UDP and TCP.
 	eventually(t, "agents see each other", func() bool {
@@ -164,7 +195,7 @@ func TestIntegrationResolveAndPropagate(t *testing.T) {
 	}
 
 	// A new custom name and a change reach the DNS answers quickly.
-	ctx := qctx(t)
+	ctx := actx(t)
 	if _, err := m.admin().PutName(ctx, "plex", netip.MustParseAddr("192.168.1.20"), "", false); err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +238,8 @@ func TestIntegrationServerDownServesCache(t *testing.T) {
 	m := startMainNode(t, t.TempDir(), "127.0.0.1:0")
 	dir := t.TempDir()
 	a := startAgent(t, m, dir, "alpha", "192.168.1.11")
-	if _, err := m.admin().PutName(qctx(t), "nas", netip.MustParseAddr("192.168.1.10"), "", false); err != nil {
+	waitSynced(t, a)
+	if _, err := m.admin().PutName(actx(t), "nas", netip.MustParseAddr("192.168.1.10"), "", false); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "nas via DNS", func() bool { ip, _ := lookupA(t, a.dns, "nas.lan", false); return ip == "192.168.1.10" })

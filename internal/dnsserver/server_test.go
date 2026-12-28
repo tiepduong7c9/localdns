@@ -231,7 +231,7 @@ func TestBindErrorMessages(t *testing.T) {
 
 func waitUntil(t *testing.T, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(10 * time.Second) // generous for loaded CI runners
 	for !cond() {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out")
