@@ -139,4 +139,3 @@ func CertSHA256(der []byte) []byte {
 	sum := sha256.Sum256(der)
 	return sum[:]
 }
-

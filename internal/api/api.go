@@ -215,8 +215,8 @@ type PendingJoin struct {
 	Hostname      string     `json:"hostname"`
 	OS            string     `json:"os,omitempty"`
 	Version       string     `json:"version,omitempty"`
-	IP            netip.Addr `json:"ip"`     // address the node will be registered with
-	Source        netip.Addr `json:"source"` // address the request came from
+	IP            netip.Addr `json:"ip"`                 // address the node will be registered with
+	Source        netip.Addr `json:"source"`             // address the request came from
 	Existing      string     `json:"existing,omitempty"` // name of an already registered node with this node ID (a re-join)
 	Created       time.Time  `json:"created"`
 	Expires       time.Time  `json:"expires"`
