@@ -29,7 +29,8 @@ type persisted struct {
 	NodeID        string `json:"node_id"`
 	NodeKey       string `json:"node_key,omitempty"`
 	Server        string `json:"server,omitempty"`         // last server address used (registration or discovery)
-	ServerFP      string `json:"server_fp,omitempty"`      // fingerprint Server was verified against; discovery reuses Server only if it matches the join token
+	ServerFP      string `json:"server_fp,omitempty"`      // fingerprint Server was verified against; discovery reuses Server only if it matches the pinned one
+	PinnedFP      string `json:"pinned_fp,omitempty"`      // certificate pinned when the node joined by approval (used when there is no join token)
 	RequestedName string `json:"requested_name,omitempty"` // `name` from the config at registration
 	Name          string `json:"name,omitempty"`           // assigned name
 	Preferred     string `json:"preferred,omitempty"`
@@ -105,6 +106,12 @@ func writeJSONFile(path string, v any) error {
 	return fsutil.WriteFileAtomic(path, append(data, '\n'), 0o644)
 }
 
+// How a node joined (Status.Joined).
+const (
+	JoinedToken    = "token"    // join token in agent.conf (pins the certificate)
+	JoinedApproval = "approval" // join by approval; certificate pinned in agent.json
+)
+
 // Status is the agent's live status. The agent writes it to status.json
 // (atomically) on every change and at least once per StatusIntervalS;
 // `localdns status` reads it.
@@ -116,6 +123,7 @@ type Status struct {
 	Updated         time.Time `json:"updated"`
 	StatusIntervalS int       `json:"status_interval_s"` // rewritten at least this often while running
 	StateDir        string    `json:"state_dir"`
+	Joined          string    `json:"joined,omitempty"` // token | approval: how the main node's certificate is pinned
 
 	Server           string    `json:"server"`
 	ServerSource     string    `json:"server_source,omitempty"` // configured | discovered | remembered

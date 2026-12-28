@@ -162,7 +162,7 @@ type Agent struct {
 	opts  Options
 	cfg   Config
 	log   *slog.Logger
-	fp    []byte // pinned server certificate fingerprint (from the join token)
+	fp    []byte // pinned server certificate fingerprint (join token, or agent.json after a join by approval)
 	table *Table
 	dns   DNSService      // nil without Options.DNS
 	sys   *sysdns.Manager // OS integration; nil without Options.OS
@@ -206,30 +206,14 @@ func New(opts Options) (*Agent, error) {
 		opts.Config.StateDir = abs
 	}
 	cfg := opts.Config
-	jt, _ := token.Parse(cfg.JoinToken, token.Join) // validated above
 	if err := os.MkdirAll(cfg.StateDir, 0o755); err != nil {
 		return nil, fmt.Errorf("state dir: %w (run as root, or point state_dir / -state-dir / LOCALDNS_STATE_DIR at a writable folder)", err)
 	}
-	a := &Agent{
-		opts:       opts,
-		cfg:        cfg,
-		log:        opts.Log,
-		fp:         jt.Fingerprint,
-		table:      NewTable(cfg.Suffix),
-		statePath:  filepath.Join(cfg.StateDir, StateFile),
-		cachePath:  filepath.Join(cfg.StateDir, CacheFile),
-		statusPath: filepath.Join(cfg.StateDir, StatusFile),
-		kick:       make(chan struct{}, 1),
-		ready:      make(chan struct{}),
-		srvChanged: make(chan struct{}),
-		discover:   cfg.Server == "",
-		fpText:     token.FormatFingerprint(jt.Fingerprint),
-		hbInterval: a0(cfg.Heartbeat, defaultHeartbeat),
-	}
+	statePath := filepath.Join(cfg.StateDir, StateFile)
 	// Nothing is created on disk until everything that can fail has been
 	// checked (responder bind, OS integration settings): a failed first
 	// start leaves no new identity behind.
-	st, err := loadState(a.statePath)
+	st, err := loadState(statePath)
 	newIdentity := errors.Is(err, os.ErrNotExist)
 	switch {
 	case newIdentity:
@@ -237,11 +221,36 @@ func New(opts Options) (*Agent, error) {
 	case err != nil:
 		return nil, err
 	}
+	// The pinned certificate: from the join token, else from agent.json
+	// (a node that joined by approval).
+	fp, err := pinFor(cfg, st)
+	if err != nil {
+		return nil, err
+	}
+	a := &Agent{
+		opts:       opts,
+		cfg:        cfg,
+		log:        opts.Log,
+		fp:         fp,
+		table:      NewTable(cfg.Suffix),
+		statePath:  statePath,
+		cachePath:  filepath.Join(cfg.StateDir, CacheFile),
+		statusPath: filepath.Join(cfg.StateDir, StatusFile),
+		kick:       make(chan struct{}, 1),
+		ready:      make(chan struct{}),
+		srvChanged: make(chan struct{}),
+		discover:   cfg.Server == "",
+		fpText:     token.FormatFingerprint(fp),
+		hbInterval: a0(cfg.Heartbeat, defaultHeartbeat),
+	}
 	a.st = st
-	a.status = Status{Version: opts.Version, StateDir: cfg.StateDir, NodeID: st.NodeID}
+	a.status = Status{Version: opts.Version, StateDir: cfg.StateDir, NodeID: st.NodeID, Joined: JoinedToken}
+	if cfg.JoinToken == "" {
+		a.status.Joined = JoinedApproval
+	}
 	if a.opts.Locator == nil {
 		if a.discover {
-			a.opts.Locator = &discovery.Locator{FP: jt.Fingerprint, Log: a.log,
+			a.opts.Locator = &discovery.Locator{FP: fp, Log: a.log,
 				Prober: discovery.Prober{Port: uint16(cfg.DiscoveryPort), Log: a.log}}
 		} else {
 			a.opts.Locator = StaticLocator(withDefaultPort(cfg.Server))
@@ -383,10 +392,15 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.status.ServerSource = source
 	a.base = client.New(addr, a.fp, a.cfg.JoinToken)
 	// Reuse the stored node key unless the requested name changed (then
-	// register again so the server renames the node).
-	if a.st.NodeKey != "" && a.st.RequestedName == a.cfg.Name {
+	// register again so the server renames the node). Without a join token
+	// (joined by approval) the agent cannot register again: it keeps its key.
+	if a.st.NodeKey != "" && (a.st.RequestedName == a.cfg.Name || a.cfg.JoinToken == "") {
 		a.node = a.base.WithToken(a.st.NodeKey)
 		close(a.ready)
+		if a.st.RequestedName != a.cfg.Name {
+			a.log.Warn("name in agent.conf changed, but this node joined by approval and has no join token to register again; ask the admin to rename it (localdns nodes rename)",
+				"name", a.st.Name, "requested", a.cfg.Name)
+		}
 	}
 	a.mu.Unlock()
 	a.log.Info("localdns agent starting", "server", addr, "found", source, "node_id", a.st.NodeID, "state_dir", a.cfg.StateDir, "version", a.opts.Version)
@@ -908,8 +922,25 @@ func (a *Agent) hostname() string {
 	return h
 }
 
+// errRejoin is the status of a node without join token whose key the
+// main node no longer knows.
+var errRejoin = errors.New("the main node no longer knows this node (removed by an admin?) and there is no join token to register again; join again: sudo localdns install")
+
 // register sends POST /v1/register with the join token.
 func (a *Agent) register(ctx context.Context) error {
+	if a.cfg.JoinToken == "" {
+		// Joined by approval: nothing to register with. Not a network
+		// failure (no rediscovery); the cached map keeps answering.
+		a.mu.Lock()
+		changed := a.status.LastError != errRejoin.Error()
+		a.status.LastError = errRejoin.Error()
+		a.mu.Unlock()
+		if changed {
+			a.log.Error(errRejoin.Error())
+			a.writeStatus()
+		}
+		return errRejoin
+	}
 	a.mu.Lock()
 	ip, id, base, server := a.ip, a.st.NodeID, a.base, a.server
 	a.mu.Unlock()

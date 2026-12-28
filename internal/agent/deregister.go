@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 
 	"github.com/tiepduong7c9/localdns/internal/client"
-	"github.com/tiepduong7c9/localdns/internal/token"
 )
 
 // ServerAddr adds the default API port to a configured server address.
@@ -25,7 +24,7 @@ func Deregister(ctx context.Context, cfg Config) (registered bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	jt, err := token.Parse(cfg.JoinToken, token.Join)
+	fp, err := pinFor(cfg, st)
 	if err != nil {
 		return true, err
 	}
@@ -36,7 +35,7 @@ func Deregister(ctx context.Context, cfg Config) (registered bool, err error) {
 	if server == "" {
 		return true, ErrNoServer
 	}
-	c := client.New(withDefaultPort(server), jt.Fingerprint, st.NodeKey)
+	c := client.New(withDefaultPort(server), fp, st.NodeKey)
 	if err := c.Deregister(ctx); err != nil {
 		var e *client.Error
 		if !errors.As(err, &e) || e.Status != 401 { // 401: the server already forgot it

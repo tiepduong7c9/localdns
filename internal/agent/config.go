@@ -34,7 +34,7 @@ const (
 // Config is the agent configuration (agent.conf).
 type Config struct {
 	Server          string        // main node "host[:port]"; empty = find it by broadcast (discovery, M5)
-	JoinToken       string        // ldj1-… (required; pins the server certificate)
+	JoinToken       string        // ldj1-… (pins the server certificate); empty after a join by approval (the pin is in agent.json)
 	Name            string        // requested name; empty = normalised hostname
 	Suffix          string        // expected suffix; the server's value wins
 	Mode            string        // auto | resolver | hosts | off (OS integration, M4)
@@ -142,6 +142,9 @@ func LoadConfigFile(path string, c *Config) error {
 func FormatConfig(c Config) string {
 	var b strings.Builder
 	b.WriteString("# localdns agent configuration (written by `localdns install`; keep it 0600: it holds the join token)\n")
+	if c.JoinToken == "" {
+		b.WriteString("# join_token is empty: this node joined by approval; its node key and the main node's pinned certificate are in agent.json\n")
+	}
 	kv := func(k, v string) { fmt.Fprintf(&b, "%-18s = %s\n", k, strconv.Quote(v)) }
 	if c.Server == "" {
 		b.WriteString("# server is empty: the agent finds the main node by UDP broadcast and remembers it\n")
@@ -179,11 +182,12 @@ var ErrNoServer = errors.New("main node address unknown: server is not set and n
 
 // Validate checks the config.
 func (c *Config) Validate() error {
-	if c.JoinToken == "" {
-		return errors.New("join_token is required (get it on the main node with `localdns server token`)")
-	}
-	if _, err := token.Parse(c.JoinToken, token.Join); err != nil {
-		return fmt.Errorf("join_token: %w", err)
+	// An empty join_token is valid here: a node that joined by approval
+	// has its pinned certificate in agent.json (agent.New checks).
+	if c.JoinToken != "" {
+		if _, err := token.Parse(c.JoinToken, token.Join); err != nil {
+			return fmt.Errorf("join_token: %w", err)
+		}
 	}
 	if c.DiscoveryPort < 1 || c.DiscoveryPort > 65535 {
 		return fmt.Errorf("discovery_port: %d is not a port number", c.DiscoveryPort)

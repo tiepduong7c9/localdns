@@ -103,5 +103,14 @@ func Fingerprint(certDER []byte) []byte {
 // FormatFingerprint renders a fingerprint for display (base32, like in tokens).
 func FormatFingerprint(fp []byte) string { return encode(fp) }
 
+// ParseFingerprint parses the text form of a fingerprint (FormatFingerprint).
+func ParseFingerprint(s string) ([]byte, error) {
+	fp, err := decode(strings.TrimSpace(s))
+	if err != nil || len(fp) != FingerprintLen {
+		return nil, fmt.Errorf("%w: not a certificate fingerprint", ErrMalformed)
+	}
+	return fp, nil
+}
+
 // HashEqual compares two hashes in constant time.
 func HashEqual(a, b [32]byte) bool { return subtle.ConstantTimeCompare(a[:], b[:]) == 1 }

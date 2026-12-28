@@ -161,7 +161,7 @@ listen     = "127.0.0.153:5335"
 	}
 
 	bad := map[string]func(c *Config){
-		"no token":   func(c *Config) { c.JoinToken = "" },
+		"bad token":  func(c *Config) { c.JoinToken = "ldj1-nope" },
 		"admin tok":  func(c *Config) { c.JoinToken = token.New(token.Admin, make([]byte, 16)).String() },
 		"disc port":  func(c *Config) { c.DiscoveryPort = 70000 },
 		"bad name":   func(c *Config) { c.Name = "a.b" },
