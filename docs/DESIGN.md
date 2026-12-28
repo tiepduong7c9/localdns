@@ -632,6 +632,20 @@ A managed block in the hosts file, rewritten on every map change:
   `/usr/local/bin`, installs the launchd plist / systemd unit and starts it.
   It needs root: if not root, it prints exactly what it will change and asks the
   user to re-run with `sudo` (it never calls sudo itself).
+- **One-line install** (`install.sh`, attached to every release):
+  `curl -fsSL …/releases/latest/download/install.sh | sh -s -- --join-token … --server …`.
+  The POSIX sh script runs as the user: it picks the archive for the OS/CPU
+  (latest: the matching line of the release's `SHA256SUMS`, which carries the
+  version in the file name), checks its SHA-256 and stops on a mismatch,
+  then runs `localdns install` with the remaining arguments, through `sudo`
+  only for that last step. No arguments = upgrade (existing `agent.conf` kept).
+  The release workflow sets the script's default version to the tag, so
+  `releases/download/vX.Y.Z/install.sh` installs vX.Y.Z. `localdns server
+  join-command` on the main node prints the line with the join token, the
+  main node's address (`advertise` → `self_ip` → LAN IPv4) and, for release
+  builds, its own version. A binary that was at `/usr/local/bin/localdns`
+  before the agent (the main node's server) is replaced on upgrade but never
+  removed by `uninstall`.
 - **Stop** (SIGTERM / `launchctl bootout` / `systemctl stop`): remove the search
   domain and resolver routing (dynamic store key, resolver file, drop-in) so a
   stopped agent never leaves DNS pointing at a dead loopback port. Decided:
@@ -802,6 +816,7 @@ path are also the server's default data dir; the file names do not overlap. Serv
 ```
 localdns server   [-config f]            run the main node (foreground)
 localdns server token [--rotate]         print / rotate the join token
+localdns server join-command [--server-addr a] [--no-server]   print the one-line agent install (install.sh) with token + address
 localdns agent    [-config f]            run the agent (foreground)
 localdns agent --cleanup                 undo all OS changes, then exit
 localdns install  [agent] --join-token t [--server s] [--name n] [--mode m] [--ip a]   install service (root); no --server = discovery

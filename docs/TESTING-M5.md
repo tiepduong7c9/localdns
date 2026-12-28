@@ -107,6 +107,10 @@ If the M4 agent is still installed, remove it first with
 sudo ./localdns install --join-token "$TOKEN"
 ```
 
+(The one-line install does the same from a release:
+`curl -fsSL https://github.com/tiepduong7c9/localdns/releases/latest/download/install.sh | sh -s -- --join-token "$TOKEN"`;
+`localdns server join-command --no-server` on the main node prints it.)
+
 Expected among the output:
 
 ```text

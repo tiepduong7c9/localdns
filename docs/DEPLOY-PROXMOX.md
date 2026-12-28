@@ -181,9 +181,23 @@ localdns server token --data-dir /var/lib/localdns
 ```
 
 Both commands read the tokens from the data dir; as root that works directly.
-Then install the agent on each machine (README, "Install the agent"); without
-`--server` it finds the container by broadcast (for the container itself see
-step 9). From the Mac:
+Then install the agent on each machine. The quickest way is the one-line
+install; this prints it with the token and the container's address filled in:
+
+```sh
+localdns server join-command --data-dir /var/lib/localdns
+```
+
+```text
+curl -fsSL https://github.com/tiepduong7c9/localdns/releases/download/v0.3.0/install.sh | sh -s -- --join-token ldj1-… --server 192.168.1.220
+```
+
+Paste that line into a terminal on the new Mac or Linux machine (it asks for
+the sudo password for the final step). The address is `advertise`, else
+`self_ip`, else the container's LAN IPv4; `--server-addr <ip>` overrides it
+and `--no-server` leaves it out, so the agent finds the container by
+broadcast. See README, "Quick install" and "Install the agent" (for the
+container itself see step 9). From the Mac:
 
 ```sh
 ./localdns discover --join-token "$TOKEN"
@@ -239,6 +253,19 @@ and `localdns nodes ls` marks the record `(main, agent)`. Renaming the main
 node (`self_name`) renames that one record and the agent follows.
 `localdns uninstall` (also with `--purge`) only unlinks the agent: the main
 node keeps its name, and the server's files are never touched.
+
+**Upgrading.** The server and the agent share `/usr/local/bin/localdns`.
+The one-line install without arguments upgrades that binary and restarts the
+agent; the server picks up the new binary when it is restarted:
+
+```sh
+curl -fsSL https://github.com/tiepduong7c9/localdns/releases/latest/download/install.sh | sh
+systemctl restart localdns-server
+localdns version
+```
+
+The agent's `uninstall` still leaves the binary in place, because it was
+there before the agent.
 
 The agent keeps its state in `/var/lib/localdns-agent`, separate from the
 server's `/var/lib/localdns` (which stays owned by `localdns`, `0700`). It

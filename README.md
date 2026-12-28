@@ -14,6 +14,50 @@ open http://plex.lan
 Bare names (`test-vm1`) and full names (`test-vm1.lan`) both work; `plex` is a
 custom name defined by the admin.
 
+## Quick install (agent, macOS and Linux)
+
+With a main node running (see "How it works" below), one command installs
+the agent on a new machine:
+
+```
+curl -fsSL https://github.com/tiepduong7c9/localdns/releases/latest/download/install.sh | sh -s -- --join-token 'ldj1-…' --server 192.168.1.220
+```
+
+The easiest way to get this line with the real token and address filled in
+is to run this on the main node:
+
+```
+sudo localdns server join-command
+```
+
+It pins the main node's own version and uses its LAN address;
+`--server-addr <ip>` sets another address, `--no-server` leaves `--server`
+out so the agent finds the main node by broadcast.
+
+[install.sh](install.sh) detects the OS (macOS, Linux) and CPU (amd64,
+arm64), downloads the release archive and `SHA256SUMS`, stops if the checksum
+does not match, and runs `sudo localdns install` with your arguments
+(`--join-token`, `--server`, `--name`, `--mode`, …). It needs `curl` or
+`wget`, `tar` and `sha256sum` or `shasum`. Reading a script before piping it
+into a shell is good practice: open the link above, or download it first:
+
+```
+curl -fsSLO https://github.com/tiepduong7c9/localdns/releases/latest/download/install.sh
+less install.sh
+sh install.sh --join-token 'ldj1-…' --server 192.168.1.220
+```
+
+Run it again without arguments to upgrade an installed agent (the config in
+`/etc/localdns/agent.conf` is kept):
+
+```
+curl -fsSL https://github.com/tiepduong7c9/localdns/releases/latest/download/install.sh | sh
+```
+
+`--version v0.2.0` (or `LOCALDNS_VERSION=v0.2.0`) installs a given release;
+`--dry-run` downloads and checks everything and prints the install command
+without running it. Windows is not supported yet.
+
 **Status:** M1–M5 done — the main node (`localdns server`: registry, HTTPS
 API, tokens, admin CLI, Docker image), the agent (`localdns agent`: joins,
 registers its hostname and LAN IP, heartbeats, follows IP changes, keeps the
@@ -62,6 +106,7 @@ On Linux use `sha256sum --ignore-missing -c SHA256SUMS` for the check. Use
 `darwin_amd64` on Intel Macs, `linux_amd64` or `linux_arm64` on Linux. A
 binary downloaded with a browser on macOS is quarantined by Gatekeeper; the
 `curl` download above is not. Then continue with "Install the agent" below.
+(The "Quick install" script above does all of this for you.)
 
 The main node's Docker image is `ghcr.io/tiepduong7c9/localdns` (linux/amd64
 and linux/arm64), tagged with the release version (`0.1.0`, `0.1`) and
@@ -87,13 +132,18 @@ node and an agent side by side (install, `getent`, Caddy with `.lan`
 upstreams, uninstall).
 
 GitHub Actions (`.github/workflows`) runs gofmt, `go vet` and
-`go test -race` on Linux and macOS for every push and pull request, and
-cross-builds all four release targets. Pushing a tag `vX.Y.Z` builds the
-release archives, creates the GitHub Release and publishes the Docker image.
+`go test -race` on Linux and macOS for every push and pull request,
+cross-builds all four release targets, and checks `install.sh` (shellcheck,
+plus `scripts/test-install-sh.sh`: a dry run against fake releases, including
+a checksum mismatch). Pushing a tag `vX.Y.Z` builds the release archives,
+creates the GitHub Release with `install.sh` attached and publishes the
+Docker image.
 
 ## Install the agent on a machine (macOS, Linux with systemd)
 
-Get the join token with `localdns server token` on the main node, then:
+The quickest way is the one-liner from "Quick install" above
+(`sudo localdns server join-command` on the main node prints it). By hand,
+get the join token with `localdns server token` on the main node, then:
 
 ```
 sudo ./localdns install --join-token "ldj1-…"
