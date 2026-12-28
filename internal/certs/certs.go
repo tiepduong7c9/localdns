@@ -127,7 +127,7 @@ var ErrCertChanged = errors.New("server certificate changed during the join (ano
 // TOFU is trust on first use for one join exchange: Config accepts the
 // first server certificate it sees and from then on only that one. The
 // caller authenticates the recorded certificate out of band (the
-// join-by-approval code, DESIGN.md §12) before trusting anything it got.
+// join-by-approval code, DESIGN.md §18) before trusting anything it got.
 type TOFU struct {
 	mu  sync.Mutex
 	der []byte

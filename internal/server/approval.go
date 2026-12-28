@@ -1,6 +1,6 @@
 package server
 
-// Join by approval, server side (DESIGN.md §12). Requests live in memory
+// Join by approval, server side (DESIGN.md §18). Requests live in memory
 // only: a restart drops them (the agents start again).
 
 import (

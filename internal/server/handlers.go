@@ -29,7 +29,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/map", s.nodeAuth(s.handleMap))
 	mux.HandleFunc("DELETE /v1/nodes/self", s.nodeAuth(s.handleDeregister))
 
-	// Join by approval (DESIGN.md §12): no auth, rate-limited; after the
+	// Join by approval (DESIGN.md §18): no auth, rate-limited; after the
 	// first step the request ID is the bearer token.
 	mux.HandleFunc("POST /v1/join", s.handleJoinStart)
 	mux.HandleFunc("POST /v1/join/reveal", s.joinAuth(s.handleJoinReveal))

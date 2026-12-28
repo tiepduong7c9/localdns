@@ -1,6 +1,6 @@
 package main
 
-// Join by approval (DESIGN.md §12): `localdns pending | approve | deny` on
+// Join by approval (DESIGN.md §18): `localdns pending | approve | deny` on
 // the main node, and the agent side of `localdns install` without a join
 // token.
 
@@ -93,6 +93,9 @@ func cmdApprove(args []string, w io.Writer) error {
 	fmt.Fprintf(w, "Approved %s: %s → %s. The new machine continues its installation.\n", join.FormatCode(code), res.FQDN, res.Node.IP)
 	if res.Warning != "" {
 		fmt.Fprintf(w, "warning: %s\n", res.Warning)
+	}
+	if st, err := c.Status(ctx); err == nil {
+		fmt.Fprintf(w, "It pins this main node's certificate %s (it prints the one it pinned).\n", st.Fingerprint)
 	}
 	return nil
 }

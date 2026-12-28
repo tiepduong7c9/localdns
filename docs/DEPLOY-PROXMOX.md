@@ -182,7 +182,8 @@ localdns server token --data-dir /var/lib/localdns
 
 Both commands read the tokens from the data dir; as root that works directly.
 Then install the agent on each machine. The quickest way is the one-line
-install; this prints it with the join token and the container's address:
+install with join by approval; this prints it, with the join token as the
+alternative and the container's address:
 
 ```sh
 localdns server join-command --data-dir /var/lib/localdns
@@ -193,24 +194,50 @@ On the new machine (macOS or Linux), run:
 
   curl -fsSL https://get.tiepduong.dev/localdns | sh
 
-and paste this join token when asked:
+press Enter at the join token question, and approve it here with:
 
-  ldj1-…
+  localdns pending
+  localdns approve <code>
 
 Main node address, if it is not found automatically: 192.168.1.220
 
+Or paste this join token when asked (no approval needed):
+
+  ldj1-…
+
 Non-interactive (scripts):
 
-  curl -fsSL https://github.com/tiepduong7c9/localdns/releases/download/v0.3.0/install.sh | sh -s -- --join-token ldj1-… --server 192.168.1.220
+  curl -fsSL https://github.com/tiepduong7c9/localdns/releases/download/v0.4.0/install.sh | sh -s -- --join-token ldj1-… --server 192.168.1.220
 ```
 
-On the new Mac or Linux machine, run the short command, paste the token,
-leave the address blank (it finds the container by broadcast; if this
-machine's firewall blocks that, it asks for the IP) and accept or change the
-name. The address shown is `advertise`, else `self_ip`, else the container's
-LAN IPv4; `--server-addr <ip>` overrides it and `--no-server` leaves it out.
-See README, "Quick install" and "Install the agent" (for the container
-itself see step 9). From the Mac:
+On the new Mac or Linux machine, run the short command, press Enter at the
+token question, leave the address blank (it finds the container by
+broadcast; if this machine's firewall blocks that, it asks for the IP),
+accept or change the name and enter the sudo password. It shows a code such
+as `482-913`. In the container:
+
+```sh
+localdns pending
+localdns approve 482913
+```
+
+`pending` lists the code with the machine's name, hostname, OS and address;
+approve only the code the new machine shows (`--name other-name` picks
+another name, `localdns deny 482913` refuses it). Requests expire after 10
+minutes. The server log has a line for every request, approval and denial:
+
+```sh
+journalctl -u localdns-server | grep 'join request'
+```
+
+and `localdns status` lists the recent decisions. To allow only join
+tokens, add `approval_join = false` to `/var/lib/localdns/server.conf` and
+restart the service.
+
+The address shown is `advertise`, else `self_ip`, else the container's LAN
+IPv4; `--server-addr <ip>` overrides it and `--no-server` leaves it out. See
+README, "Quick install" and "Install the agent" (for the container itself see
+step 9). From the Mac:
 
 ```sh
 ./localdns discover --join-token "$TOKEN"
@@ -231,7 +258,9 @@ systemctl start localdns-server
 Keep the backup private: it contains the TLS private key and the admin
 token. Restoring the same data dir (owned by `localdns`, mode `0700`) keeps
 the certificate, so agents and their join token keep working. A new data dir
-means a new certificate: every agent then needs the new join token.
+means a new certificate: every agent then needs the new join token, and
+machines that joined by approval must join again (`sudo localdns install`
+after `sudo localdns uninstall --purge`).
 
 ## 9. Optional: an agent on the main node
 

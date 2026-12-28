@@ -139,7 +139,7 @@ func cmdInstall(args []string, stdout io.Writer) error {
 	if *approve {
 		cfg.JoinToken = "" // a token from an existing agent.conf is replaced by the approval
 	}
-	// Without a join token the node joins by approval (DESIGN.md §12),
+	// Without a join token the node joins by approval (DESIGN.md §18),
 	// unless it already did (re-install, upgrade).
 	needApproval := false
 	if cfg.JoinToken == "" && !unreadable {

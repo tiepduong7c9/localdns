@@ -23,23 +23,45 @@ machine:
 curl -fsSL https://get.tiepduong.dev/localdns | sh
 ```
 
-It asks three questions, each with a sensible default:
+It asks three questions; press Enter at each to take the default:
 
 ```text
-Join token (run 'localdns server token' on the main node): ldj1-…
+Join token [blank = approve on the main node]:
 Main node address [blank = find it automatically]:
-localdns: found the main node at 192.168.1.220 (certificate matches the token).
+localdns: found a main node at 192.168.1.220 (you confirm it with the approval code).
 Name for this machine [fedora-vm]:
-localdns: installing the agent v0.3.0 as fedora-vm, main node 192.168.1.220 (found automatically; …)
+localdns: installing the agent v0.4.0 as fedora-vm, main node 192.168.1.220 (…); joining by approval (…)
 ```
 
-and then asks for your sudo password for the install itself. If the main
-node is not found (this machine's firewall can drop the reply, as firewalld
-on Fedora does), it asks for the main node's IP. Run the same command again
-later to upgrade; it keeps the settings.
+then asks for your sudo password and shows a code:
 
-On the main node, `sudo localdns server join-command` prints the command and
-the join token to paste, plus a non-interactive form for scripts:
+```text
+Waiting for approval on the main node. Code: 482-913
+```
+
+On the main node, check that the same code is listed and approve it:
+
+```
+sudo localdns pending
+sudo localdns approve 482913
+```
+
+The new machine prints `Approved as fedora-vm.lan. Installing…` and
+finishes. `sudo localdns deny 482913` refuses a request; requests expire
+after 10 minutes; Ctrl-C on the new machine withdraws it and installs
+nothing. Approve only the code the new machine shows: if `approve` says no
+request with that code is waiting, the new machine is talking to something
+else; cancel it there. How the code protects the certificate pin:
+[docs/DESIGN.md §18](docs/DESIGN.md#18-join-by-approval-after-v030).
+
+If the main node is not found (this machine's firewall can drop the reply,
+as firewalld on Fedora does), it asks for the main node's IP. Run the same
+command again later to upgrade; it keeps the settings.
+
+A join token works too and needs no approval: paste it at the first
+question. On the main node, `sudo localdns server join-command` prints the
+command, the approval steps, the join token to paste, and a non-interactive
+form for scripts:
 
 ```
 curl -fsSL https://get.tiepduong.dev/localdns | sh -s -- --join-token 'ldj1-…' --server 192.168.1.220 --name fedora-vm
@@ -69,8 +91,11 @@ sh install.sh
 ```
 
 `--version v0.2.0` installs a given release, `--yes` asks nothing and uses
-the defaults, `--dry-run` downloads, checks and asks, then prints the install
-command without running it. Windows is not supported yet.
+the defaults, `--approve` joins by approval without a terminal (the code is
+printed), `--dry-run` downloads, checks and asks, then prints the install
+command without running it. Join by approval needs a v0.4.0 or later main
+node; `approval_join = false` in `server.conf` turns it off. Windows is not
+supported yet.
 
 **Status:** M1–M5 done — the main node (`localdns server`: registry, HTTPS
 API, tokens, admin CLI, Docker image), the agent (`localdns agent`: joins,
@@ -82,7 +107,8 @@ by UDP broadcast, so no `server` address is needed (M5, `localdns discover`).
 The main node can also run an agent itself (below), so services there, such
 as an HTTPS reverse proxy, resolve `.lan` names too.
 See [docs/DESIGN.md](docs/DESIGN.md); real-machine tests are in
-[docs/TESTING-M4.md](docs/TESTING-M4.md) and [docs/TESTING-M5.md](docs/TESTING-M5.md).
+[docs/TESTING-M4.md](docs/TESTING-M4.md), [docs/TESTING-M5.md](docs/TESTING-M5.md) and
+[docs/TESTING-APPROVAL.md](docs/TESTING-APPROVAL.md) (join by approval).
 HTTPS for LAN services with Caddy and a wildcard certificate:
 [docs/HTTPS-CADDY.md](docs/HTTPS-CADDY.md).
 
@@ -97,8 +123,9 @@ HTTPS for LAN services with Caddy and a wildcard certificate:
 - The OS is pointed at that responder (macOS `/etc/resolver` + search domain,
   Linux systemd-resolved), or a managed block is written to `/etc/hosts`.
 - Agents find the main node by UDP broadcast (port 7054) if no address is
-  configured, and remember it. A join token is always required; the API is
-  HTTPS with a self-signed certificate pinned through the token, and a
+  configured, and remember it. The API is HTTPS with a self-signed
+  certificate, pinned through the join token or, for a machine joined by
+  approval, through the 6-digit code the admin confirmed (DESIGN.md §18); a
   discovered server is used only if its certificate matches that pin.
 
 ## Download
@@ -156,7 +183,8 @@ Docker image.
 ## Install the agent on a machine (macOS, Linux with systemd)
 
 The quickest way is `curl -fsSL https://get.tiepduong.dev/localdns | sh`
-("Quick install" above). By hand,
+("Quick install" above). By hand, either run `sudo ./localdns install` and
+approve the code it shows on the main node (`localdns approve <code>`), or
 get the join token with `localdns server token` on the main node, then:
 
 ```

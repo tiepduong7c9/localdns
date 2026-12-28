@@ -192,6 +192,13 @@ HTTPS (see §5) on `:7053`, JSON bodies, version prefix `/v1`. Errors are
 | `DELETE /v1/admin/names/{name}` | admin | Remove a custom name. |
 | `GET /v1/admin/join-token` | admin | Show the current join token (for remote admins). |
 | `POST /v1/admin/join-token` | admin | Rotate the join token (existing nodes keep working). |
+| `POST /v1/join` | none (rate-limited) | Join by approval, step 1: agent commitment → request ID + server commitment (§18). |
+| `POST /v1/join/reveal` | request ID | Step 2: agent nonce → server nonce; the request is listed with its code. |
+| `GET /v1/join/status?wait=30` | request ID | Long-poll for the decision; `approved` carries the registration (node key). |
+| `DELETE /v1/join` | request ID | Withdraw the request. |
+| `GET /v1/admin/joins` | admin | Requests waiting for approval. |
+| `POST /v1/admin/joins/{code}/approve` | admin | Approve the request with this code, body `{name?}`; registers the node. |
+| `POST /v1/admin/joins/{code}/deny` | admin | Deny it. |
 
 Error codes: `bad_request`, `invalid` (name/IP rules, 400), `name_conflict` (409),
 `not_found` (404), `unauthorized` / `unknown_node` (401), `rate_limited` (429), `internal` (500).
@@ -227,6 +234,9 @@ and register names. To avoid weakening security by default, the API is
   up by their SHA-256. Failed auth is rate-limited per source IP: after 10 failures
   within a minute every authenticated endpoint answers `429` to that IP until the
   minute is over. `/v1/health` is not limited.
+- **Join by approval** (§18) needs no token: the admin approves a request by
+  a 6-digit code that authenticates the certificate the agent saw; the agent
+  then pins that certificate in `agent.json`.
 - Note: this protects the *control plane* only. DNS answers on loopback and the
   traffic between devices remain unencrypted, as agreed.
 
@@ -777,7 +787,7 @@ dependency now and an easy switch to a TOML library later.
 `/etc/localdns/agent.conf` (macOS + Linux)
 ```toml
 server      = ""            # "192.168.1.10:7053" (port optional); empty = discovery by broadcast (§7)
-join_token  = "ldj1-…"      # required; keep the file 0600 (the agent warns if it is world-readable)
+join_token  = "ldj1-…"      # empty after a join by approval (§18: key and pinned certificate in agent.json); keep the file 0600
 name        = ""            # empty = normalised hostname
 suffix      = "lan"         # must match server; server's value wins and is logged on mismatch
 mode        = "auto"        # auto | resolver | hosts | off  (§9.7; off = no system changes)
@@ -811,6 +821,7 @@ self_name     = ""          # default = hostname
 self_ip       = ""          # default = advertise IP, else the LAN address (default-route source, else first private IPv4; skips docker*/br-*/veth*/tun* …)
 node_expiry   = "720h"
 heartbeat     = "30s"       # interval told to agents; offline after 3×
+approval_join = true        # allow join by approval with a 6-digit code (§18); false = join tokens only
 ```
 Unknown keys are an error (catches typos). Precedence: defaults < file < command-line flags.
 
@@ -829,16 +840,20 @@ localdns server token [--rotate]         print / rotate the join token
 localdns server join-command [--server-addr a] [--no-server]   print the one-line agent install (install.sh) with token + address
 localdns agent    [-config f]            run the agent (foreground)
 localdns agent --cleanup                 undo all OS changes, then exit
-localdns install  [agent] --join-token t [--server s] [--name n] [--mode m] [--ip a]   install service (root); no --server = discovery
+localdns install  [agent] [--join-token t | --approve] [--server s] [--name n] [--mode m] [--ip a]   install service (root); no --server = discovery; no token = approval code (§18)
+localdns join     [--state-dir d] [--server s] [--name n]   approval only, key into a state dir (no service)
 localdns uninstall [--purge]             remove service + OS changes; --purge: config + state too (root)
 
 localdns status                          agent: server, own name/IP, map version, last sync; + main node if admin token found
 localdns resolve  <name> [--type t] [--tcp] [--dns addr]   ask the agent's responder directly (§8.1)
-localdns discover [--join-token t] [--target a] [--wait d]  one discovery round, list answers (§7.1)
+localdns discover [--join-token t | --any] [--target a] [--wait d]  one discovery round, list answers (§7.1)
 localdns names    ls                     list all names (auto + manual)
 localdns names    add <name> <ip> [--comment c] [--force]
 localdns names    rm  <name>
 localdns nodes    ls | rename <id|name> <new> | rm <id|name>
+localdns pending                         join requests waiting for approval (§18)
+localdns approve  <code> [--name n]      approve the machine showing <code>
+localdns deny     <code>                 refuse a join request
 localdns version
 ```
 Admin commands use `--server` (default `127.0.0.1:7053` or `LOCALDNS_SERVER`;
@@ -1206,3 +1221,242 @@ clean stop under 8 s with the drop-in removed, `uninstall --purge` keeping
 the server's files and name, and a re-install by discovery. Not covered: a
 real unprivileged LXC (user namespaces, Proxmox's own `/etc/resolv.conf`
 handling) — that is the user's test.
+
+## 18. Join by approval (after v0.3.0)
+
+The join token (`ldj1-<52 chars>-<26 chars>`) is awkward to carry from the
+main node to a new machine. Join by approval replaces it in the interactive
+install with a Bluetooth-style numeric comparison: the new machine shows a
+6-digit code, the admin runs `localdns pending` on the main node, sees the
+same code next to the machine's name, hostname, OS and address, and runs
+`localdns approve <code>`. Join tokens keep working unchanged (scripts,
+non-interactive installs); `approval_join = false` in `server.conf` turns
+approval off (default on).
+
+```
+new node:  curl -fsSL https://get.tiepduong.dev/localdns | sh
+           Join token [blank = approve on the main node]:      (Enter)
+           Main node address [blank = find it automatically]:
+           Name for this machine [fedora-vm]:
+           …sudo password…
+           Waiting for approval on the main node. Code: 482-913
+main node: localdns pending
+           localdns approve 482913 [--name other-name]     (or: localdns deny 482913)
+new node:  Approved as fedora-vm.lan. Installing…
+```
+
+### 18.1 What the join token provided, and how approval replaces it
+
+1. **Authorization.** Holding the token = allowed to register. With approval,
+   authorization is an admin explicitly approving one request (admin token,
+   i.e. root on the main node or a remote admin). An unapproved request gets
+   nothing: no node key, no name, no map.
+2. **Pinning the self-signed certificate.** The token carries its
+   fingerprint. With approval the agent learns the certificate by trust on
+   first use and the code authenticates it: the code is computed over the
+   SHA-256 of the certificate *the agent saw*, and the server computes it
+   over its own certificate. If anything sits in between, the two codes differ
+   (except by 1-in-10^6 luck per attempt, §18.3) and the admin finds no
+   request with the agent's code.
+
+After approval the node key is handed to the agent over the TLS connection
+whose certificate the code covered, and the agent saves the certificate
+fingerprint in `agent.json` (`pinned_fp`). `agent.conf` then has an empty
+`join_token`; the agent pins `pinned_fp` for every request, for discovery and
+for rediscovery exactly as it pins a token's fingerprint (§7), and uninstall
+deregisters with it.
+
+### 18.2 Protocol
+
+All messages go over HTTPS (TLS 1.3). The agent's TLS config records the
+leaf certificate of the first connection and refuses any other certificate
+for the rest of the exchange (`certs.TOFU`). `H` is SHA-256; nonces are 32
+random bytes; labels give domain separation.
+
+```
+agent                                                   main node
+nA ← random; cA = H("localdns-join-v1 agent-commit" ‖ nA)
+POST /v1/join {node_id, hostname, requested_name, ip, os, version, agent_commit: cA}
+                                                        validate, limits (§18.4)
+                                                        id ← 32 random bytes (hex)
+                                                        nS ← random; cS = H("localdns-join-v1 server-commit" ‖ nS)
+                    ← 201 {request_id: id, server_commit: cS, expires}
+cert ← the certificate this connection presented
+POST /v1/join/reveal  (Authorization: Bearer id) {agent_nonce: nA}
+                                                        check H(label ‖ nA) = cA, else drop the request
+                                                        code_S over its own certificate (below)
+                                                        code_S unique among waiting requests, else drop
+                                                        (agent starts again); state → pending, logged
+                    ← {server_nonce: nS}
+check H(label ‖ nS) = cS, else abort (nothing trusted)
+code_A over cert; show "Code: ddd-ddd"
+GET /v1/join/status?wait=30 (Bearer id)  … long-poll …  admin: localdns approve <code_S> [--name n]
+                                                        register the node (new node key), state → approved
+                    ← {state: approved, register: {node_key, name, fqdn, …}}
+save node key + pinned_fp = first 16 bytes of H(cert) in agent.json; install the service
+```
+
+The code is `uint32(first 4 bytes of T) mod 10^6`, zero-padded to 6 digits, where
+
+```
+T = H("localdns-join-v1 code" ‖ lp(H(cert DER)) ‖ lp(request_id) ‖ lp(node_id) ‖ lp(hostname)
+      ‖ lp(requested_name) ‖ lp(os) ‖ lp(cA) ‖ lp(cS) ‖ lp(nA) ‖ lp(nS))
+```
+
+and `lp(x)` is a 4-byte big-endian length followed by `x` (unambiguous field
+boundaries). The full 32-byte certificate hash is used here, not the 16-byte
+pin. (A literal "first 20 bits" would give values up to 1 048 575, i.e. 7
+digits; 32 bits mod 10^6 keeps 6 digits with a bias below 1 part in 4000.)
+
+**Why both commitments.** Each side fixes its nonce before it sees the
+other's: the agent commits to `nA` before it receives anything; the server
+commits to `nS` before it sees `nA`; the agent reveals `nA` before it sees
+`nS`. So neither a fake server nor an agent can try many nonces until the
+code comes out a particular way: once the second nonce is revealed, the code
+is a uniformly random function of values one party could not choose
+adaptively. Hashing only `fp ‖ nonces` with one side free to pick its nonce
+after seeing the other's would let that side grind for a matching code
+offline; the commit-then-reveal order makes that impossible by construction
+(tests: a server whose revealed nonce does not open its commitment is
+rejected; an agent that reveals a different nonce has its request dropped).
+
+`DELETE /v1/join` (Bearer id) withdraws a request (Ctrl-C on the agent).
+Admin endpoints: `GET /v1/admin/joins` (waiting requests: code, requested
+name, hostname, OS, version, IP to register, source address, created,
+expires, and the existing node's name if the node ID is already registered),
+`POST /v1/admin/joins/{code}/approve` `{name?}` and
+`POST /v1/admin/joins/{code}/deny`.
+
+### 18.3 Threat analysis
+
+- **Fake main node** (an attacker answers discovery or the address the user
+  typed, with its own certificate, no relay). It shows the agent a code, but
+  the real main node has no request with that code, so the admin's
+  `localdns approve <code>` fails with: *no join request with code … is
+  waiting here. If a new machine shows this code, it is NOT talking to this
+  main node: cancel it there.* Residual risk: the fake server can itself
+  answer "approved" and give the agent a key of its own; the agent then pins
+  the fake certificate and takes its names from the attacker. The user sees
+  "Approved" although nobody approved anything on the real main node (or
+  sees it before they approved), and the real main node never lists the
+  machine. Mitigations: the install prints the fingerprint it pinned and
+  `localdns approve` prints the main node's (also in `localdns status`), so
+  the two can be compared; the agent trusts nothing before an approval; the attacker gains only what a LAN
+  attacker can already do to plain DNS on that machine for `.lan` names
+  (DNS answers are unauthenticated by design, §5). A token join, or
+  `--server` with the main node's address, avoids discovery replies
+  entirely. This is the same limit as Bluetooth numeric comparison when only
+  one side confirms; an optional "confirm on the new machine too" step is a
+  possible follow-up.
+- **MITM relay** (agent ↔ attacker ↔ main node, the attacker terminating TLS
+  with its own certificate). If it forwards nonces unchanged, the transcripts
+  differ in the certificate hash, so the codes differ. If it runs its own
+  exchange with the main node, the agent's code is fixed once the attacker has
+  committed to its `nS'` (before it learns `nA`), and the main node's code for
+  the attacker's session is fixed once the attacker revealed its `nA'`
+  (committed before it learned `nS`); the two codes are independent random
+  6-digit values. The attacker wins only if they are equal: 10^-6 per main
+  node session. To get more attempts it must open more sessions, and each
+  session whose code it can compute has been revealed, so it is listed,
+  logged and counted: at most 3 waiting requests per source address and 20
+  overall, at most 10 new requests per address and 30 overall per 10 minutes.
+  Within one agent's 10-minute window the attacker gets at most 30 tries:
+  success probability ≤ 3·10^-5, while 30 unexpected requests show up in
+  `localdns pending` and the log. (Test: a reverse proxy with its own
+  certificate between agent and main node yields different codes; approving
+  the agent's code fails.)
+- **Brute force and flooding of pending requests.** Request IDs are 256-bit
+  secrets, stored only as hashes; a poll, reveal or cancel with an unknown ID
+  counts as a failed authentication (10 per minute per address, then `429`).
+  Approving needs the admin token and the exact code. Flooding is bounded by
+  the limits above (`429 join_full` / `rate_limited`); a LAN attacker can
+  keep the 20 slots busy and block approval joins (a denial of service a LAN
+  attacker has anyway); join tokens are not affected. Fields shown to the
+  admin are validated (printable ASCII, length caps, a valid name and IPv4),
+  so a request cannot inject terminal escapes into `localdns pending`.
+- **Replay.** Every exchange uses fresh nonces and a fresh request ID; a
+  reveal is accepted once (`409 join_state` after); a reveal with the wrong
+  nonce drops the request; requests expire 10 minutes after they were made
+  and are kept in memory only (a server restart drops them). An approved
+  request hands out its node key only to the holder of its request ID, over
+  the pinned connection, until it expires; a replayed status request from
+  elsewhere would need the ID.
+- **Approval of the wrong request.** Codes are unique among waiting requests
+  (a collision drops the newer request and its agent starts again with fresh
+  nonces, automatically). Approve and deny take the exact 6 digits; denied,
+  approved and expired requests cannot be approved (`409` / `404`).
+  `localdns pending` shows hostname, requested name, OS, source address, age
+  and flags a re-join of an existing node ID and a requested IP that differs
+  from the source address; `--name` lets the admin choose the name.
+- **Logging and audit.** The server logs every request (source, hostname,
+  requested name), every reveal with its code, approvals (code, node ID,
+  name, IP), denials, withdrawals, expiries, key hand-outs, refused requests
+  (limits) and commitment mismatches. `localdns status` on the main node shows
+  whether approval is on, how many requests wait, and the last 10 decisions
+  of the last 24 hours.
+
+### 18.4 Limits and states
+
+| Limit | Value |
+|---|---|
+| Request lifetime | 10 min from the first message |
+| Waiting (committed or pending) per source address / overall | 3 / 20 |
+| New requests per source address / overall per 10 min | 10 / 30 |
+| Long-poll cap of `GET /v1/join/status` | 60 s (the agent asks for 30 s) |
+| Unknown request IDs | count as failed auth (10/min/address) |
+
+States: `committed` (after `POST /v1/join`; not listed) → `pending` (after a
+valid reveal; listed with its code) → `approved` | `denied`; any state ends
+at expiry. Withdrawal removes committed and pending requests.
+
+### 18.5 Install integration
+
+`localdns install` without `--join-token` and without an approved identity
+in `agent.json` runs the approval **before installing anything**, as root:
+it finds the main node (`--server`, else one discovery round that accepts the
+single main node answering, `join.Discover`; several main nodes are an error
+asking for `--server`), shows the code, waits up to the expiry (Ctrl-C
+withdraws the request and installs nothing), writes `agent.json` (node ID,
+node key, `pinned_fp`, the address used) and then installs the service with
+`join_token = ""` in `agent.conf`. It starts on its own only when stdin is a
+terminal; `--approve` forces it (install.sh runs the root step with stdin
+from `/dev/null`); with neither, no token is an error as before. Re-installs
+and upgrades of an approved node do not ask again. A token-less agent whose
+key the main node forgets (admin removed it) cannot register again; its
+status says to run the install again, and the cached map keeps answering.
+A changed `name` in `agent.conf` keeps the key (warning: ask the admin to
+rename the node).
+
+install.sh: the token question accepts a blank answer; then discovery runs
+with `localdns discover --any` (no token), the address is required if
+nothing (or several main nodes) answers, and the root step is
+`localdns install --approve …`. The code display, the wait and the saving of
+the node key all happen inside that root process, so no credential passes
+through the script, a temp file or a command line; the cost is that the sudo
+password is asked before the code appears. `localdns join [--state-dir d]`
+runs only the approval step and saves the key into a state dir (no service,
+no root): for unprivileged agents and the install.sh test.
+
+### 18.6 Tests
+
+Protocol: code format, every transcript field changes the code, length
+prefixes, commitments and their domain separation. Session (real main node
+on loopback): codes match directly; a relay with its own certificate yields
+different codes and the admin cannot approve the agent's; a server that
+changes its nonce is rejected; a certificate change mid-exchange is refused;
+withdrawal; discovery without a token (one, several, none). Server: the full
+flow and node key use, deny, wrong code, admin-only endpoints,
+`approval_join = false`, per-address / overall / rate limits, expiry with a
+fake clock, commitment enforcement, replayed reveal, unknown IDs rate-limited,
+code collision, input validation. Agent: token-less start refused without
+approval; approved agent syncs, restarts on the remembered address with the
+pin, the default locator carries the pin and finds the main node; removed
+node reports "join again"; a name change keeps the key. CLI: pending /
+approve / deny / status output, `install --approve` end to end (code shown,
+nothing written before approval, `agent.conf` without token, an agent from
+the installed config syncs, re-install does not ask), Ctrl-C and denial
+leave nothing behind, discovery, no terminal and no token, `join`,
+`discover --any`. install.sh: blank token with typed / discovered / missing
+address, `--approve` without a terminal, a malformed token re-asked, and a
+real approval (`localdns join` against a loopback main node, approved with
+`localdns approve`).

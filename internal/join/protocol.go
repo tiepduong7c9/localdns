@@ -1,4 +1,4 @@
-// Package join implements "join by approval" (DESIGN.md §12): a new node
+// Package join implements "join by approval" (DESIGN.md §18): a new node
 // asks the main node to join without a join token, both sides show a
 // 6-digit code, and an admin on the main node approves the request whose
 // code the new node shows.

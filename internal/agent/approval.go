@@ -50,7 +50,7 @@ func Identity(stateDir string) (nodeID string, approved bool, err error) {
 	return st.NodeID, st.NodeKey != "" && st.PinnedFP != "", nil
 }
 
-// Approval is the result of a join by approval (DESIGN.md §12).
+// Approval is the result of a join by approval (DESIGN.md §18).
 type Approval struct {
 	NodeID        string
 	Server        string // main node address the exchange used (host:port)

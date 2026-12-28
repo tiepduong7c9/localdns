@@ -27,7 +27,7 @@ const (
 	CodeRateLimited  = "rate_limited"
 	CodeInternal     = "internal"
 
-	// Join by approval (DESIGN.md §12).
+	// Join by approval (DESIGN.md §18).
 	CodeJoinDisabled   = "join_disabled"   // approval_join = false on the main node
 	CodeJoinFull       = "join_full"       // too many requests waiting (per source IP or overall)
 	CodeJoinUnknown    = "join_unknown"    // no such request, or it expired
@@ -161,7 +161,7 @@ type JoinToken struct {
 	JoinToken string `json:"join_token"`
 }
 
-// --- join by approval (DESIGN.md §12) ---
+// --- join by approval (DESIGN.md §18) ---
 
 // JoinRequest is the body of POST /v1/join (no auth; rate-limited). The
 // request ID returned is the bearer secret for the later steps.
